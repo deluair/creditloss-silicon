@@ -1,0 +1,249 @@
+{
+  "schema_version": 1,
+  "fed_chgdel_window": {
+    "start_quarter": "1991:1",
+    "end_quarter": "2026:3",
+    "n_quarters_common": 143,
+    "n_quarters_total": 167
+  },
+  "fred_cross_verification": {
+    "CORALACBS": {
+      "date": "2026-07-01",
+      "fred": 0.54,
+      "fed_chgdel": 0.54,
+      "abs_diff": 0.0
+    },
+    "CORBLACBS": {
+      "date": "2026-07-01",
+      "fred": 0.55,
+      "fed_chgdel": 0.55,
+      "abs_diff": 0.0
+    },
+    "CORCCACBS": {
+      "date": "2026-07-01",
+      "fred": 3.64,
+      "fed_chgdel": 3.64,
+      "abs_diff": 0.0
+    },
+    "CORSFRMACBS": {
+      "date": "2026-07-01",
+      "fred": 0.0,
+      "fed_chgdel": 0.0,
+      "abs_diff": 0.0
+    },
+    "DRALACBS": {
+      "date": "2026-07-01",
+      "fred": 1.39,
+      "fed_chgdel": 1.39,
+      "abs_diff": 0.0
+    },
+    "DRBLACBS": {
+      "date": "2026-07-01",
+      "fred": 1.27,
+      "fed_chgdel": 1.27,
+      "abs_diff": 0.0
+    },
+    "DRCCLACBS": {
+      "date": "2026-07-01",
+      "fred": 2.83,
+      "fed_chgdel": 2.83,
+      "abs_diff": 0.0
+    },
+    "DRCRELEXFACBS": {
+      "date": "2026-07-01",
+      "fred": 1.48,
+      "fed_chgdel": 1.48,
+      "abs_diff": 0.0
+    },
+    "DRSFRMACBS": {
+      "date": "2026-07-01",
+      "fred": 1.81,
+      "fed_chgdel": 1.81,
+      "abs_diff": 0.0
+    }
+  },
+  "fdic_snapshot": {
+    "repdte": "20260930",
+    "filter": "REPDTE:20260930 AND ACTIVE:1 AND INSFDIC:1",
+    "n_insured_banks": 4214,
+    "system_total_assets_bn": 26770.69,
+    "system_gross_loans_bn": 14262.36,
+    "system_mapped_5seg_loans_bn": 11362.74,
+    "top100_mapped_5seg_loans_bn": 8334.24,
+    "top100_share_of_mapped_pct": 73.35,
+    "top100_tier1_capital_bn": 1765.38,
+    "n_top100_segment_buckets": 436
+  },
+  "segments": [
+    {
+      "id": 0,
+      "code": "CI",
+      "name": "Commercial & Industrial",
+      "basel_class": "corporate",
+      "lgd_ttc": 0.45,
+      "chg_mean_pct": 0.669,
+      "chg_std_pct": 0.5692,
+      "chg_latest_pct": 0.55,
+      "del_latest_pct": 1.27,
+      "chg_peak_pct": 2.57,
+      "chg_peak_quarter": "2009:3",
+      "pd_ttc_mean": 0.014867,
+      "pd_vasicek_mle": 0.014593,
+      "pd_latest_2026q3": 0.012222,
+      "rho_empirical_vasicek": 0.079608,
+      "rho_basel_cre31": 0.177062,
+      "n_quarters": 143
+    },
+    {
+      "id": 1,
+      "code": "CRE",
+      "name": "Commercial Real Estate",
+      "basel_class": "corporate",
+      "lgd_ttc": 0.35,
+      "chg_mean_pct": 0.456,
+      "chg_std_pct": 0.7145,
+      "chg_latest_pct": 0.12,
+      "del_latest_pct": 1.48,
+      "chg_peak_pct": 2.85,
+      "chg_peak_quarter": "2009:4",
+      "pd_ttc_mean": 0.013125,
+      "pd_vasicek_mle": 0.011953,
+      "pd_latest_2026q3": 0.003429,
+      "rho_empirical_vasicek": 0.247752,
+      "rho_basel_cre31": 0.182254,
+      "n_quarters": 143
+    },
+    {
+      "id": 2,
+      "code": "RES",
+      "name": "Residential Real Estate",
+      "basel_class": "residential_mortgage",
+      "lgd_ttc": 0.25,
+      "chg_mean_pct": 0.3478,
+      "chg_std_pct": 0.6101,
+      "chg_latest_pct": 0.0,
+      "del_latest_pct": 1.81,
+      "chg_peak_pct": 2.8,
+      "chg_peak_quarter": "2009:4",
+      "pd_ttc_mean": 0.014136,
+      "pd_vasicek_mle": 0.012782,
+      "pd_latest_2026q3": 0.0005,
+      "rho_empirical_vasicek": 0.244883,
+      "rho_basel_cre31": 0.15,
+      "n_quarters": 143
+    },
+    {
+      "id": 3,
+      "code": "CC",
+      "name": "Credit Cards",
+      "basel_class": "qrre",
+      "lgd_ttc": 0.75,
+      "chg_mean_pct": 4.4403,
+      "chg_std_pct": 1.6277,
+      "chg_latest_pct": 3.64,
+      "del_latest_pct": 2.83,
+      "chg_peak_pct": 10.54,
+      "chg_peak_quarter": "2009:4",
+      "pd_ttc_mean": 0.059205,
+      "pd_vasicek_mle": 0.059152,
+      "pd_latest_2026q3": 0.048533,
+      "rho_empirical_vasicek": 0.027504,
+      "rho_basel_cre31": 0.04,
+      "n_quarters": 143
+    },
+    {
+      "id": 4,
+      "code": "OTH",
+      "name": "Other Consumer & Ag",
+      "basel_class": "other_retail",
+      "lgd_ttc": 0.5,
+      "chg_mean_pct": 1.1158,
+      "chg_std_pct": 0.5322,
+      "chg_latest_pct": 1.35,
+      "del_latest_pct": 2.32,
+      "chg_peak_pct": 3.36,
+      "chg_peak_quarter": "2009:2",
+      "pd_ttc_mean": 0.022316,
+      "pd_vasicek_mle": 0.022264,
+      "pd_latest_2026q3": 0.027,
+      "rho_empirical_vasicek": 0.031336,
+      "rho_basel_cre31": 0.089529,
+      "n_quarters": 143
+    }
+  ],
+  "sector_correlation_matrix": [
+    [
+      1.0,
+      0.62907,
+      0.505194,
+      0.769047,
+      0.683079
+    ],
+    [
+      0.62907,
+      1.0,
+      0.65454,
+      0.490265,
+      0.420573
+    ],
+    [
+      0.505194,
+      0.65454,
+      1.0,
+      0.584437,
+      0.530085
+    ],
+    [
+      0.769047,
+      0.490265,
+      0.584437,
+      1.0,
+      0.835044
+    ],
+    [
+      0.683079,
+      0.420573,
+      0.530085,
+      0.835044,
+      1.0
+    ]
+  ],
+  "sector_cholesky_L": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.62907038,
+      0.77734835,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.50519377,
+      0.43318768,
+      0.74640987,
+      0.0,
+      0.0
+    ],
+    [
+      0.7690466,
+      0.00833646,
+      0.25764403,
+      0.58490801,
+      0.0
+    ],
+    [
+      0.68307861,
+      -0.01174728,
+      0.25466736,
+      0.41751749,
+      0.54230001
+    ]
+  ],
+  "min_corr_eigenvalue": 0.14047
+}

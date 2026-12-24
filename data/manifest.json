@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2026-12-24T15:23:31Z",
+  "description": "Immutable SHA-256 manifest for deluair/creditloss-silicon primary public banking credit-risk data (Federal Reserve Board CHGDEL 1985Q1-2026Q3, FRED cross-verification series, and FDIC BankFind ACTIVE:1 AND INSFDIC:1 2026Q3 Call Reports).",
+  "expected_file_count": 17,
+  "files": [
+    {
+      "path": "data/fdic_insured_banks.csv",
+      "kind": "derived_deterministic",
+      "source_url": "derived via data/fetch_data.py",
+      "bytes": 564906,
+      "sha256": "5e9ea6e33a49c2a91b2e126aefb56f8555b5b43605494cf3b300d2a3b9b1607f"
+    },
+    {
+      "path": "data/fed_chgdel_quarterly.csv",
+      "kind": "derived_deterministic",
+      "source_url": "derived via data/fetch_data.py",
+      "bytes": 16769,
+      "sha256": "3d44b138779d54df21311165ed43f2ebc40df33a5762474273e6353cf0fd97c3"
+    },
+    {
+      "path": "data/raw/fdic_insured_banks_20260930.json",
+      "kind": "raw_primary",
+      "source_url": "https://api.fdic.gov/banks/financials?filters=REPDTE%3A20260930%20AND%20ACTIVE%3A1%20AND%20INSFDIC%3A1",
+      "bytes": 1735612,
+      "sha256": "be0f3b9a944b5f97a073215c0495ee1cbeb3d1bf7913676c81fdb6808801866f"
+    },
+    {
+      "path": "data/raw/fed_chgallsa.htm",
+      "kind": "raw_primary",
+      "source_url": "https://www.federalreserve.gov/releases/chargeoff/chgallsa.htm",
+      "bytes": 131954,
+      "sha256": "5dfe9318c67eb1d26749bc3ea10e27dac994d010085c2cf9e357a73b099330f9"
+    },
+    {
+      "path": "data/raw/fed_delallsa.htm",
+      "kind": "raw_primary",
+      "source_url": "https://www.federalreserve.gov/releases/chargeoff/delallsa.htm",
+      "bytes": 133611,
+      "sha256": "5400bb6d3a0a884395695df809eb4199505639cad4f15ba35fa02451530b33a9"
+    },
+    {
+      "path": "data/raw/fred_CORALACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=CORALACBS",
+      "bytes": 2699,
+      "sha256": "80949cefa6fadef2633862e1f40f9df04d5717d9615d78bec628a90c2bb60e83"
+    },
+    {
+      "path": "data/raw/fred_CORBLACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=CORBLACBS",
+      "bytes": 2699,
+      "sha256": "bb69f9a45be3feac511ab1433416fe2667372e95f774470dc647581272c0aeca"
+    },
+    {
+      "path": "data/raw/fred_CORCACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=CORCACBS",
+      "bytes": 2698,
+      "sha256": "0ea149dafdd92db7df6428e623d30f4ed169a15d70bfed5544d39b11eb61719d"
+    },
+    {
+      "path": "data/raw/fred_CORCCACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=CORCCACBS",
+      "bytes": 2703,
+      "sha256": "6a7dd96c373fa799e1f1d5c29c71f3976bf975847d320c7d576d8e90a81555cf"
+    },
+    {
+      "path": "data/raw/fred_CORSFRMACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=CORSFRMACBS",
+      "bytes": 2333,
+      "sha256": "54a70696562e13889747f2f7a3548fac3200ad1d6fce59f16e5f756c986ccb2e"
+    },
+    {
+      "path": "data/raw/fred_DRALACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DRALACBS",
+      "bytes": 2698,
+      "sha256": "04ea6e3540bba8e59aea35e534b6e58e9ed4e4bd24a2da12f8e46d4bd18bcd08"
+    },
+    {
+      "path": "data/raw/fred_DRBLACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DRBLACBS",
+      "bytes": 2570,
+      "sha256": "f7eb07322a83a03513e57e88304979dc6027a7f8ee74904636428adcc8c0458c"
+    },
+    {
+      "path": "data/raw/fred_DRCCLACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DRCCLACBS",
+      "bytes": 2315,
+      "sha256": "59567c9a84cfa170bd5c65f58a7cc288ffddfc6d66dfa99df43dcde1abc1d6a6"
+    },
+    {
+      "path": "data/raw/fred_DRCRELEXFACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DRCRELEXFACBS",
+      "bytes": 2326,
+      "sha256": "ac9969726b73b3bddc0f0a5b476b98d77993bdb9ca3771dbef823e3619ec8bab"
+    },
+    {
+      "path": "data/raw/fred_DRSFRMACBS.csv",
+      "kind": "raw_primary",
+      "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DRSFRMACBS",
+      "bytes": 2329,
+      "sha256": "603bb0d27e9022b002318d85d3385747c49d0679b58594ad735e95363b97d286"
+    },
+    {
+      "path": "data/segment_calibration.json",
+      "kind": "derived_deterministic",
+      "source_url": "derived via data/fetch_data.py",
+      "bytes": 5349,
+      "sha256": "a6a56762efcbd76a3e1aabfcbcc531763f29b14bba42597e0186ee41f67bbee8"
+    },
+    {
+      "path": "data/top100_bank_portfolio.csv",
+      "kind": "derived_deterministic",
+      "source_url": "derived via data/fetch_data.py",
+      "bytes": 58043,
+      "sha256": "2288fd24f4e0367fae5db3eb7cb2df83c33a9a830cc682bd3e59d2e02e632947"
+    }
+  ]
+}
