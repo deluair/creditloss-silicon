@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_utc": "2026-12-24T15:23:31Z",
+  "generated_utc": "2026-12-24T16:05:42Z",
   "description": "Immutable SHA-256 manifest for deluair/creditloss-silicon primary public banking credit-risk data (Federal Reserve Board CHGDEL 1985Q1-2026Q3, FRED cross-verification series, and FDIC BankFind ACTIVE:1 AND INSFDIC:1 2026Q3 Call Reports).",
   "expected_file_count": 17,
   "files": [
@@ -8,15 +8,15 @@
       "path": "data/fdic_insured_banks.csv",
       "kind": "derived_deterministic",
       "source_url": "derived via data/fetch_data.py",
-      "bytes": 564906,
-      "sha256": "5e9ea6e33a49c2a91b2e126aefb56f8555b5b43605494cf3b300d2a3b9b1607f"
+      "bytes": 564689,
+      "sha256": "6401eb50751d1d5673a06f046adf185ca3d4096a10206e04e7ab5a837958332f"
     },
     {
       "path": "data/fed_chgdel_quarterly.csv",
       "kind": "derived_deterministic",
       "source_url": "derived via data/fetch_data.py",
-      "bytes": 16769,
-      "sha256": "3d44b138779d54df21311165ed43f2ebc40df33a5762474273e6353cf0fd97c3"
+      "bytes": 19083,
+      "sha256": "c9965de26ea6bf0a48ea9be838138b9149f5d4ab9f34c62e40a8206e8c1ace4e"
     },
     {
       "path": "data/raw/fdic_insured_banks_20260930.json",
@@ -113,15 +113,15 @@
       "path": "data/segment_calibration.json",
       "kind": "derived_deterministic",
       "source_url": "derived via data/fetch_data.py",
-      "bytes": 5349,
-      "sha256": "a6a56762efcbd76a3e1aabfcbcc531763f29b14bba42597e0186ee41f67bbee8"
+      "bytes": 7226,
+      "sha256": "ea8fca2fa59af72847e5eb4364ac38a941e58c1fcb22274c381b609ff99f0d73"
     },
     {
       "path": "data/top100_bank_portfolio.csv",
       "kind": "derived_deterministic",
       "source_url": "derived via data/fetch_data.py",
-      "bytes": 58043,
-      "sha256": "2288fd24f4e0367fae5db3eb7cb2df83c33a9a830cc682bd3e59d2e02e632947"
+      "bytes": 57935,
+      "sha256": "3bc433bf4465aeda429ba8a0dbac0d49e7422d3a51c18074af60e8cc69cd471f"
     }
   ]
 }

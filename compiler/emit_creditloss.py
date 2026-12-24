@@ -42,10 +42,10 @@ Hardened deterministic exit codes:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import struct
-import subprocess
 import sys
 from pathlib import Path
 
@@ -86,6 +86,7 @@ MAX_IS = 2_000_000
 MAX_PROBE = 1_000_000
 
 GOLDEN_GAMMA = 0x9E3779B97F4A7C15
+STAGE_TAG_IS = 0xD1B54A32D192ED03
 SM_MUL1 = 0xBF58476D1CE4E5B9
 SM_MUL2 = 0x94D049BB133111EB
 
@@ -628,6 +629,10 @@ class AArch64Asm:
         _chk_vec(vd); _chk_vec(vn); _chk_vec(vm)
         self.emit(0x1E604800 | (vm << 16) | (vn << 5) | vd)
 
+    def fmin_d(self, vd: int, vn: int, vm: int) -> None:
+        _chk_vec(vd); _chk_vec(vn); _chk_vec(vm)
+        self.emit(0x1E605800 | (vm << 16) | (vn << 5) | vd)
+
     def fmov_x_d(self, rd: int, vn: int) -> None:
         _chk_gpr(rd); _chk_vec(vn)
         self.emit(0x9E660000 | (vn << 5) | rd)
@@ -818,6 +823,7 @@ def register_constants(a: AArch64Asm) -> None:
     a.add_const_f64("INV_LN2", 1.44269504088896340736)
     a.add_const_f64("EXP_MIN", -745.1332191019412)
     a.add_const_f64("EXP_MAX_PROBE", 709.782712893384)
+    a.add_const_f64("TRIG_MAX_PROBE", 524288.0)  # 2^19 Cody-Waite exact range guard
     a.add_const_f64("SQRT2", math.sqrt(2.0))
 
     # Estrin exp coefficients 1/k!
@@ -889,6 +895,34 @@ def register_constants(a: AArch64Asm) -> None:
         a.add_const_f64(f"Q3_{i}", v)
 
     a.add_const_f64("ACK_PLO", 0.02425)
+    a.add_const_f64("PHI_CENTRAL_LIM", 0.25)
+    a.add_const_f64("PHI_MID_LO", 0.15)
+    a.add_const_f64("PHI_MID_CTR", 0.1875)  # 3/16 exact binary (Sterbenz-exact on [0.15, 0.25]!)
+    # Degree-14 Chebyshev central polynomial for Phi^-1(0.5 + q) / q on u = q^2 in [0, 0.0625]
+    # Achieves <= 2 ULP across [0.25, 0.75] with zero erfc/1-erf cancellation (1 ULP at p=0.50002!)
+    phi_c = [
+        2.5066282746310007, 2.6249349909537325, 5.772533538616466,
+        15.667608961064932, 47.035788024239125, 149.82971696746384,
+        496.2812436559208, 1689.365442529294, 5896.948624399793,
+        19996.401498612726, 91673.99024987723, -17328.722770964832,
+        4139273.3999760225, -18302245.349825058, 91138036.03140059,
+    ]
+    for i, v in enumerate(phi_c):
+        a.add_const_f64(f"PHI_C{i}", v)
+    # [6/6] Sterbenz-exact rational P(t)/Q(t) in t = pm - 0.1875 for pm in [0.15, 0.25) -> <= 2 ULP!
+    phi_mp = [
+        -0.8871465590188761, -6.876030980440683, -1.7094616632190627,
+        76.86639519578026, 112.86513892553911, -55.81613964343198,
+        -56.88112753197714,
+    ]
+    phi_mq = [
+        1.0, 11.938621802570005, 45.02297209127762, 44.31049773292531,
+        -49.37359505315269, -57.99839943837472, 8.243916326333903,
+    ]
+    for i, v in enumerate(phi_mp):
+        a.add_const_f64(f"PHI_MP{i}", v)
+    for i, v in enumerate(phi_mq):
+        a.add_const_f64(f"PHI_MQ{i}", v)
     ack_a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
              1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00]
     ack_b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
@@ -962,30 +996,31 @@ def emit_vec_log(a: AArch64Asm) -> None:
     a.fmul_2d(10, 3, 3)         # v10 = u4
     a.fmul_2d(11, 10, 10)       # v11 = u8
 
-    # Estrin degree-19 odd polynomial
-    a.ldr_const(5, "LOG_C3")
-    a.fmla_2d(4, 5, 3)          # v4 = p01 = 1 + u2/3
+    # Estrin degree-19 odd polynomial separated as 2*u + (2*u*u2) * (1/3 + u2/5 + ... + u16/19)
+    # Eliminates 1 + u2/3 rounding loss -> <= 2 ULP everywhere!
+    a.ldr_const(4, "LOG_C3")
     a.ldr_const(5, "LOG_C5")
-    a.ldr_const(6, "LOG_C7")
-    a.fmla_2d(5, 6, 3)          # v5 = p23
+    a.fmla_2d(4, 5, 3)          # v4 = p01 = 1/3 + u2/5
+    a.ldr_const(5, "LOG_C7")
     a.ldr_const(6, "LOG_C9")
-    a.ldr_const(7, "LOG_C11")
-    a.fmla_2d(6, 7, 3)          # v6 = p45
+    a.fmla_2d(5, 6, 3)          # v5 = p23 = 1/7 + u2/9
+    a.ldr_const(6, "LOG_C11")
     a.ldr_const(7, "LOG_C13")
-    a.ldr_const(8, "LOG_C15")
-    a.fmla_2d(7, 8, 3)          # v7 = p67
+    a.fmla_2d(6, 7, 3)          # v6 = p45 = 1/11 + u2/13
+    a.ldr_const(7, "LOG_C15")
     a.ldr_const(8, "LOG_C17")
-    a.ldr_const(9, "LOG_C19")
-    a.fmla_2d(8, 9, 3)          # v8 = p89
+    a.fmla_2d(7, 8, 3)          # v7 = p67 = 1/15 + u2/17
+    a.ldr_const(8, "LOG_C19")   # v8 = 1/19
 
     a.fmla_2d(4, 5, 10)         # v4 = q0 = p01 + u4*p23
     a.fmla_2d(6, 7, 10)         # v6 = q1 = p45 + u4*p67
-    a.fmla_2d(6, 8, 11)         # v6 = q2 = q1 + u8*p89
-    a.fmla_2d(4, 6, 11)         # v4 = poly = q0 + u8*q2
+    a.fmla_2d(6, 8, 11)         # v6 = q2 = q1 + u8*(1/19)
+    a.fmla_2d(4, 6, 11)         # v4 = poly_tail = q0 + u8*q2
 
     a.ldr_const(5, "TWO")
-    a.fmul_2d(2, 2, 5)
-    a.fmul_2d(0, 2, 4)          # v0 = 2*u*poly
+    a.fmul_2d(0, 2, 5)          # v0 = t = 2*u
+    a.fmul_2d(2, 0, 3)          # v2 = t * u2
+    a.fmla_2d(0, 2, 4)          # v0 = 2*u + (2*u*u2)*poly_tail
     a.scvtf_2d(1, 1)            # v1 = float(e)
     a.ldr_const(6, "LN2_LO")
     a.ldr_const(7, "LN2_HI")
@@ -1181,10 +1216,6 @@ def emit_vec_sincos(a: AArch64Asm) -> None:
     a.ldr_const(7, "COS_C6"); a.ldr_const(8, "COS_C7"); a.fmla_2d(7, 8, 3)
     a.fmla_2d(4, 5, 10)
     a.fmla_2d(6, 7, 10)
-    a.fmla_2d(13, 4, 6)         # wait: fmla needs dst=4!
-    # Fix: compute cr cleanly into v4 then v13
-    # Let's undo that line cleanly — emit fmla_2d(4, 6, 11) instead!
-    a.insns.pop()
     a.fmla_2d(4, 6, 11)
     a.fmul_2d(9, 11, 11)        # r16
     a.ldr_const(5, "COS_C8")
@@ -1433,21 +1464,104 @@ def emit_vec_phi(a: AArch64Asm) -> None:
 def emit_vec_phi_inv(a: AArch64Asm) -> None:
     """
     vec_phi_inv(v0.2d = p in (0, 1)) -> v0.2d = Phi^-1(p).
-    Acklam rational + 1 cancellation-free Halley step (< 1.5 ULP).
+    3-region Sterbenz-exact cancellation-free algorithm (<= 2 ULP everywhere on [1e-12, 1-1e-12]):
+      - Central (|p - 0.5| <= 0.25): deg-14 Chebyshev polynomial in u = (p - 0.5)^2.
+      - Mid-band (0.15 <= pm < 0.25): [6/6] rational in t = pm - 0.1875 (exact binary 3/16).
+      - Tail (pm < 0.15): Acklam rational + 1 Halley step in erfc Region 2/3.
     Clobbers v0..v21, x0..x3. Preserves v22..v31, x4..x28.
     """
     a.label("vec_phi_inv")
     a.stp_x_pre(29, 30, SP, -16)
+    a.sub_imm(SP, SP, 64, allow_sp=True)
+    a.str_q(0, SP, 0)           # save original p
+
+    # Central mask: |p - 0.5| <= 0.25
+    a.ldr_const(1, "HALF")
+    a.fsub_2d(2, 0, 1)          # v2 = q = p - 0.5 (bit-exact in [0.25, 0.75]!)
+    a.fabs_2d(3, 2)             # |q|
+    a.ldr_const(4, "PHI_CENTRAL_LIM")
+    a.fcmge_2d(18, 4, 3)        # v18 = central_mask (0.25 >= |q|)
+    a.str_q(18, SP, 16)         # save central_mask
+
+    # Evaluate central polynomial if at least one lane is central
+    a.umov_x(0, 18, 0)
+    a.umov_x(1, 18, 1)
+    a.orr_reg(2, 0, 1)
+    a.cbz(2, "phi_inv_noncentral")
+
+    # Horner for C14..C1 on u = q^2 -> v5, then x_central = q*C0 + (q*u)*v5
+    a.fmul_2d(3, 2, 2)          # v3 = u = q^2
+    a.ldr_const(5, "PHI_C14")
+    for idx in range(13, 0, -1):
+        a.ldr_const(6, f"PHI_C{idx}")
+        a.fmla_2d(6, 5, 3)
+        a.mov_16b(5, 6)
+    a.ldr_const(6, "PHI_C0")
+    a.fmul_2d(7, 2, 6)          # q * C0
+    a.fmul_2d(8, 2, 3)          # q * u
+    a.fmla_2d(7, 8, 5)          # v7 = x_central
+
+    # Fast exit if BOTH lanes are central!
+    a.and_reg(2, 0, 1)
+    a.cbz(2, "phi_inv_save_c")
+    a.mov_16b(0, 7)
+    a.add_imm(SP, SP, 64, allow_sp=True)
+    a.ldp_x_post(29, 30, SP, 16)
+    a.ret()
+
+    a.label("phi_inv_save_c")
+    a.str_q(7, SP, 32)          # save x_central
+
+    a.label("phi_inv_noncentral")
+    a.ldr_q(0, SP, 0)           # restore original p
     a.ldr_const(1, "HALF")
     a.fcmgt_2d(19, 0, 1)        # v19 = upper mask (p > 0.5)
     a.ldr_const(2, "ONE")
-    a.fsub_2d(2, 2, 0)          # 1 - p
+    a.fsub_2d(2, 2, 0)          # 1 - p (bit-exact for p >= 0.5!)
     a.mov_16b(20, 19)
     a.bsl_16b(20, 2, 0)         # v20 = pm = min(p, 1-p)
 
-    # Central branch
-    a.fsub_2d(3, 20, 1)         # q_c = pm - 0.5
-    a.fmul_2d(4, 3, 3)          # r = q_c^2
+    # Mid-band check: pm >= 0.15 (covers [0.15, 0.25) cleanly with [6/6] Sterbenz rational!)
+    a.ldr_const(3, "PHI_MID_LO")
+    a.fcmge_2d(17, 20, 3)       # v17 = mid_mask (pm >= 0.15)
+    a.str_q(17, SP, 48)         # save mid_mask
+    a.umov_x(0, 17, 0)
+    a.umov_x(1, 17, 1)
+    a.orr_reg(2, 0, 1)
+    a.cbz(2, "phi_inv_tail_only")
+
+    # Evaluate [6/6] rational in t = pm - 0.1875 -> v21 (signed for lower tail pm <= 0.5)
+    a.ldr_const(3, "PHI_MID_CTR")
+    a.fsub_2d(3, 20, 3)         # t = pm - 0.1875
+    a.ldr_const(5, "PHI_MP6")
+    for idx in range(5, -1, -1):
+        a.ldr_const(6, f"PHI_MP{idx}")
+        a.fmla_2d(6, 5, 3)
+        a.mov_16b(5, 6)
+    a.ldr_const(6, "PHI_MQ6")
+    for idx in range(5, -1, -1):
+        a.ldr_const(7, f"PHI_MQ{idx}")
+        a.fmla_2d(7, 6, 3)
+        a.mov_16b(6, 7)
+    a.fdiv_2d(21, 5, 6)         # v21 = x_mid (for pm <= 0.5, negative)
+
+    # Fast check: if BOTH lanes have pm >= 0.15 (either central or mid-band), skip tail+Halley!
+    a.and_reg(2, 0, 1)
+    a.cbnz(2, "phi_inv_apply_sign")
+
+    # Save x_mid temporarily before tail overwrites v21
+    a.sub_imm(SP, SP, 16, allow_sp=True)
+    a.str_q(21, SP, 0)
+    a.b("phi_inv_tail_mixed")
+
+    a.label("phi_inv_tail_only")
+    # Push dummy 16 B so stack offset matches mixed path, or handle directly
+    a.sub_imm(SP, SP, 16, allow_sp=True)
+    a.label("phi_inv_tail_mixed")
+    # Acklam approximation for pm < 0.15 (0.02425 <= pm < 0.15 uses central Acklam; pm < 0.02425 uses log tail)
+    a.ldr_const(1, "HALF")
+    a.fsub_2d(3, 20, 1)
+    a.fmul_2d(4, 3, 3)
     a.ldr_const(5, "ACK_A0")
     for idx in range(1, 6):
         a.ldr_const(6, f"ACK_A{idx}")
@@ -1461,11 +1575,10 @@ def emit_vec_phi_inv(a: AArch64Asm) -> None:
         a.mov_16b(6, 7)
     a.ldr_const(7, "ONE")
     a.fmla_2d(7, 6, 4)
-    a.fdiv_2d(21, 5, 7)         # v21 = x_central
+    a.fdiv_2d(21, 5, 7)
 
-    # Tail check: pm < 0.02425
     a.ldr_const(1, "ACK_PLO")
-    a.fcmgt_2d(18, 1, 20)       # v18 = tail mask
+    a.fcmgt_2d(18, 1, 20)
     a.umov_x(0, 18, 0)
     a.umov_x(1, 18, 1)
     a.orr_reg(2, 0, 1)
@@ -1475,7 +1588,7 @@ def emit_vec_phi_inv(a: AArch64Asm) -> None:
     a.bl("vec_log")
     a.ldr_const(1, "NEG_TWO")
     a.fmul_2d(0, 0, 1)
-    a.fsqrt_2d(3, 0)            # v3 = q = sqrt(-2*ln(pm))
+    a.fsqrt_2d(3, 0)
     a.ldr_const(5, "ACK_C0")
     for idx in range(1, 6):
         a.ldr_const(6, f"ACK_C{idx}")
@@ -1502,24 +1615,49 @@ def emit_vec_phi_inv(a: AArch64Asm) -> None:
     a.ldp_q(19, 20, SP, 0)
     a.ldr_q(21, SP, 32)
     a.add_imm(SP, SP, 48, allow_sp=True)
-    a.fsub_2d(18, 0, 20)        # v18 = e = Phi(x) - pm
+    a.fsub_2d(18, 0, 20)
     a.fmul_2d(0, 21, 21)
     a.ldr_const(1, "HALF")
     a.fmul_2d(0, 0, 1)
-    a.bl("vec_exp")             # v0 = exp(0.5*x^2)
+    a.bl("vec_exp")
     a.ldr_const(1, "SQRT2PI")
     a.fmul_2d(2, 18, 1)
-    a.fmul_2d(2, 2, 0)          # v2 = u
+    a.fmul_2d(2, 2, 0)
     a.fmul_2d(3, 21, 2)
     a.ldr_const(4, "ONE")
     a.ldr_const(5, "HALF")
-    a.fmla_2d(4, 3, 5)          # 1 + 0.5*x*u
+    a.fmla_2d(4, 3, 5)
     a.fdiv_2d(2, 2, 4)
-    a.fsub_2d(21, 21, 2)        # x -= u / (1 + 0.5*x*u)
+    a.fsub_2d(21, 21, 2)        # v21 = x_tail (pm < 0.15)
 
+    # Restore saved x_mid (if any lane was mid-band) and blend
+    a.ldr_q(7, SP, 0)           # x_mid
+    a.add_imm(SP, SP, 16, allow_sp=True)
+    a.ldr_q(17, SP, 48)         # mid_mask
+    a.umov_x(0, 17, 0); a.umov_x(1, 17, 1); a.orr_reg(2, 0, 1)
+    a.cbz(2, "phi_inv_apply_sign")
+    a.mov_16b(1, 17)
+    a.bsl_16b(1, 7, 21)
+    a.mov_16b(21, 1)
+
+    a.label("phi_inv_apply_sign")
     a.fneg_2d(1, 21)
     a.mov_16b(0, 19)
     a.bsl_16b(0, 1, 21)         # upper ? -x : x
+
+    # Blend with x_central if any lane was central!
+    a.ldr_q(18, SP, 16)         # central_mask
+    a.umov_x(1, 18, 0)
+    a.umov_x(2, 18, 1)
+    a.orr_reg(3, 1, 2)
+    a.cbz(3, "phi_inv_ret")
+    a.ldr_q(7, SP, 32)          # x_central
+    a.mov_16b(1, 18)
+    a.bsl_16b(1, 7, 0)
+    a.mov_16b(0, 1)
+
+    a.label("phi_inv_ret")
+    a.add_imm(SP, SP, 64, allow_sp=True)
     a.ldp_x_post(29, 30, SP, 16)
     a.ret()
 
@@ -2107,6 +2245,7 @@ def emit_probe_mode(a: AArch64Asm) -> None:
     a.ldr_const_d(8, "ZERO")
     a.ldr_const_d(9, "ONE")
     a.ldr_const_d(10, "EXP_MAX_PROBE")
+    a.ldr_const_d(11, "TRIG_MAX_PROBE")
     a.label("prb_dom_loop")
     a.cmp_reg(2, 22)
     a.b_cond("hs", "prb_dom_ok")
@@ -2123,6 +2262,16 @@ def emit_probe_mode(a: AArch64Asm) -> None:
     a.b_cond("gt", "exit_6")
     a.b("prb_dom_next")
     a.label("prb_dom_not1")
+    a.cmp_imm(21, 2)
+    a.b_cond("eq", "prb_dom_trig")
+    a.cmp_imm(21, 3)
+    a.b_cond("ne", "prb_dom_not23")
+    a.label("prb_dom_trig")
+    a.fabs_d(1, 0)
+    a.fcmp_d(1, 11)
+    a.b_cond("gt", "exit_6")
+    a.b("prb_dom_next")
+    a.label("prb_dom_not23")
     a.cmp_imm(21, 5)
     a.b_cond("ne", "prb_dom_next")
     a.fcmp_d(0, 8)
@@ -2219,6 +2368,10 @@ def emit_probe_mode(a: AArch64Asm) -> None:
     a.str_x(XZR, 24, 24)
 
     a.bl("write_checked_output")
+    a.ldr_x(0, 29, F_IN_FD)
+    a.movz(16, SYS_CLOSE)
+    a.svc()
+    a.b_cond("cs", "exit_2")
     a.movz(0, 0)
     a.movz(16, SYS_EXIT)
     a.svc()
@@ -2740,13 +2893,98 @@ def emit_stage2_mc(a: AArch64Asm) -> None:
     a.bl("quickselect_f64")
     a.str_d(0, 29, F_MC_V999)
 
-    # --- Pass 2: Tail-only replay (2-scenario pairs) for exact Euler ES99 & ES999 RC ---
-    # F_TMP0=n99 (u64), F_TMP1=n999 (u64), F_TMP2=sum_es99, F_TMP3=sum_es999
-    for slot in (F_TMP0, F_TMP1, F_TMP2, F_TMP3):
-        a.str_x(XZR, 29, slot)
+    # --- Exact Acerbi-Tasche (2002) discrete ES & boundary-tie proration ---
+    # Linear scan over L_raw[0..M-1] counting strict exceedances (L > VaR) & ties (L == VaR)
+    # for both 99% and 99.9%.
+    a.ldr_x(19, 29, F_N_MC)
+    a.ldr_x(20, 29, F_LRAW_PTR)
+    a.ldr_d(10, 29, F_MC_V99)
+    a.ldr_d(11, 29, F_MC_V999)
+    a.ldr_const_d(12, "ZERO")   # sum_gt99
+    a.ldr_const_d(13, "ZERO")   # sum_gt999
+    a.movz(21, 0)               # n99_gt
+    a.movz(22, 0)               # n99_eq
+    a.movz(23, 0)               # n999_gt
+    a.movz(24, 0)               # n999_eq
+    a.movz(25, 0)               # m = 0..M-1
+    a.label("mc_at_scan")
+    a.cmp_reg(25, 19)
+    a.b_cond("hs", "mc_at_calc")
+    a.lsl_imm(2, 25, 3)
+    a.ldr_d_reg(0, 20, 2)
+    a.fcmp_d(0, 10)
+    a.b_cond("lt", "mc_at_next")
+    a.b_cond("eq", "mc_at_eq99")
+    a.add_imm(21, 21, 1)
+    a.fadd_d(12, 12, 0)
+    a.b("mc_at_chk999")
+    a.label("mc_at_eq99")
+    a.add_imm(22, 22, 1)
+    a.label("mc_at_chk999")
+    a.fcmp_d(0, 11)
+    a.b_cond("lt", "mc_at_next")
+    a.b_cond("eq", "mc_at_eq999")
+    a.add_imm(23, 23, 1)
+    a.fadd_d(13, 13, 0)
+    a.b("mc_at_next")
+    a.label("mc_at_eq999")
+    a.add_imm(24, 24, 1)
+    a.label("mc_at_next")
+    a.add_imm(25, 25, 1)
+    a.b("mc_at_scan")
 
-    a.ldr_d(20, 29, F_MC_V99); a.dup_2d_elem0(20, 20)     # v20 = {var99, var99}
-    a.ldr_d(21, 29, F_MC_V999); a.dup_2d_elem0(21, 21)    # v21 = {var999, var999}
+    a.label("mc_at_calc")
+    # Compute (theta99, eff99, mc_es_99) -> (F_TMP4, F_TMP5, F_MC_E99)
+    # and     (theta999, eff999, mc_es_999) -> (F_TMP6, F_TMP7, F_MC_E999)
+    a.ucvtf_d_x(14, 19)         # d14 = float(M)
+    a.ldr_const_d(15, "ONE")
+    a.ldr_const_d(16, "ZERO")
+
+    # 99%: rem = clamp(M*(1 - a99) - n_gt, 0, n_eq)
+    a.ldr_d(0, 29, F_A99); a.fsub_d(0, 15, 0); a.fmul_d(0, 0, 14)   # d0 = M*(1-a99)
+    a.ucvtf_d_x(1, 21)          # d1 = n99_gt
+    a.ucvtf_d_x(2, 22)          # d2 = n99_eq
+    a.fsub_d(3, 0, 1); a.fmax_d(3, 3, 16); a.fmin_d(3, 3, 2)        # d3 = rem99
+    a.fadd_d(4, 1, 3)           # d4 = eff99 = n99_gt + rem99
+    a.str_d(4, 29, F_TMP5)
+    a.cbz(22, "mc_at_th99_z")
+    a.fdiv_d(5, 3, 2); a.str_d(5, 29, F_TMP4); a.b("mc_at_es99")
+    a.label("mc_at_th99_z")
+    a.str_x(XZR, 29, F_TMP4)
+    a.label("mc_at_es99")
+    a.fcmp_d_zero(4); a.b_cond("le", "mc_at_es99_z")
+    a.fmul_d(6, 3, 10); a.fadd_d(6, 6, 12); a.fdiv_d(6, 6, 4); a.str_d(6, 29, F_MC_E99)
+    a.b("mc_at_do999")
+    a.label("mc_at_es99_z")
+    a.str_x(XZR, 29, F_MC_E99)
+
+    # 99.9%: rem = clamp(M*(1 - a999) - n_gt, 0, n_eq)
+    a.label("mc_at_do999")
+    a.ldr_d(0, 29, F_A999); a.fsub_d(0, 15, 0); a.fmul_d(0, 0, 14)
+    a.ucvtf_d_x(1, 23)          # d1 = n999_gt
+    a.ucvtf_d_x(2, 24)          # d2 = n999_eq
+    a.fsub_d(3, 0, 1); a.fmax_d(3, 3, 16); a.fmin_d(3, 3, 2)        # d3 = rem999
+    a.fadd_d(4, 1, 3)           # d4 = eff999 = n999_gt + rem999
+    a.str_d(4, 29, F_TMP7)
+    a.cbz(24, "mc_at_th999_z")
+    a.fdiv_d(5, 3, 2); a.str_d(5, 29, F_TMP6); a.b("mc_at_es999")
+    a.label("mc_at_th999_z")
+    a.str_x(XZR, 29, F_TMP6)
+    a.label("mc_at_es999")
+    a.fcmp_d_zero(4); a.b_cond("le", "mc_at_es999_z")
+    a.fmul_d(6, 3, 11); a.fadd_d(6, 6, 13); a.fdiv_d(6, 6, 4); a.str_d(6, 29, F_MC_E999)
+    a.b("mc_pass2_start")
+    a.label("mc_at_es999_z")
+    a.str_x(XZR, 29, F_MC_E999)
+
+    # --- Pass 2: Tail-only replay (2-scenario pairs) with exact boundary-prorated Euler weights ---
+    # v20 = {var99, var99}, v21 = {var999, var999}, v24 = {theta99, theta99}, v25 = {theta999, theta999}
+    # (all v20..v25 preserved by bm_pair_1x which preserves v16..v31!)
+    a.label("mc_pass2_start")
+    a.ldr_d(20, 29, F_MC_V99); a.dup_2d_elem0(20, 20)
+    a.ldr_d(21, 29, F_MC_V999); a.dup_2d_elem0(21, 21)
+    a.ldr_d(24, 29, F_TMP4); a.dup_2d_elem0(24, 24)
+    a.ldr_d(25, 29, F_TMP6); a.dup_2d_elem0(25, 25)
 
     a.movz(19, 0)               # m = 0; step 2
     a.label("mc2_loop")
@@ -2756,22 +2994,25 @@ def emit_stage2_mc(a: AArch64Asm) -> None:
     a.ldr_x(2, 29, F_LRAW_PTR)
     a.lsl_imm(3, 19, 3)
     a.ldr_q_reg(0, 2, 3)        # {L[m], L[m+1]}
-    a.fcmge_2d(22, 0, 20)       # v22 = mask99
-    a.umov_x(4, 22, 0); a.umov_x(5, 22, 1); a.orr_reg(6, 4, 5)
+    a.fcmge_2d(1, 0, 20)        # ge99 = (L >= var99)
+    a.umov_x(4, 1, 0); a.umov_x(5, 1, 1); a.orr_reg(6, 4, 5)
     a.cbz(6, "mc2_next")
 
-    # At least one of the 2 scenarios is in 99% tail!
-    a.fcmge_2d(23, 0, 21)       # v23 = mask999
-    # Accumulate n99, sum_es99, n999, sum_es999
-    a.and_16b(1, 0, 22); a.faddp_d(1, 1)
-    a.ldr_d(2, 29, F_TMP2); a.fadd_d(2, 2, 1); a.str_d(2, 29, F_TMP2)
-    a.and_16b(1, 0, 23); a.faddp_d(1, 1)
-    a.ldr_d(2, 29, F_TMP3); a.fadd_d(2, 2, 1); a.str_d(2, 29, F_TMP3)
-    a.ldr_const(3, "U64_ONE")
-    a.and_16b(4, 22, 3); a.umov_x(5, 4, 0); a.umov_x(6, 4, 1); a.add_reg(5, 5, 6)
-    a.ldr_x(7, 29, F_TMP0); a.add_reg(7, 7, 5); a.str_x(7, 29, F_TMP0)
-    a.and_16b(4, 23, 3); a.umov_x(5, 4, 0); a.umov_x(6, 4, 1); a.add_reg(5, 5, 6)
-    a.ldr_x(7, 29, F_TMP1); a.add_reg(7, 7, 5); a.str_x(7, 29, F_TMP1)
+    # Build exact Acerbi-Tasche per-scenario weights in v22 (w99) & v23 (w999):
+    # w = 1.0 if L > var, theta if L == var, 0.0 if L < var (branchless!)
+    a.ldr_const(6, "ONE")
+    a.fcmgt_2d(2, 0, 20)        # gt99
+    a.eor_16b(3, 1, 2)          # eq99 = ge99 ^ gt99
+    a.and_16b(3, 3, 24)         # eq99 ? theta99 : 0.0
+    a.mov_16b(22, 2)
+    a.bsl_16b(22, 6, 3)         # v22 = {w99_0, w99_1}
+
+    a.fcmge_2d(1, 0, 21)        # ge999
+    a.fcmgt_2d(2, 0, 21)        # gt999
+    a.eor_16b(3, 1, 2)          # eq999
+    a.and_16b(3, 3, 25)         # eq999 ? theta999 : 0.0
+    a.mov_16b(23, 2)
+    a.bsl_16b(23, 6, 3)         # v23 = {w999_0, w999_1}
 
     # Seed single Xoshiro2d at F_MC_XO
     a.add_imm(0, 29, F_MC_XO)
@@ -2800,7 +3041,7 @@ def emit_stage2_mc(a: AArch64Asm) -> None:
     a.b("mc2_z_loop")
 
     a.label("mc2_z_done")
-    # Replay obligor pairs & accumulate into mc_rc_es99_i, mc_rc_es999_i
+    # Replay obligor pairs & accumulate exact prorated Euler RC into mc_rc_es99_i, mc_rc_es999_i
     a.ldr_x(20, 29, F_N)
     a.ldr_x(22, 29, F_C_PTR)
     a.ldr_x(23, 29, F_DB_PTR)
@@ -2811,7 +3052,7 @@ def emit_stage2_mc(a: AArch64Asm) -> None:
     a.cmp_reg(26, 20)
     a.b_cond("hs", "mc2_next")
     a.add_imm(0, 29, F_MC_XO)
-    a.bl("bm_pair_1x")          # v0=e0, v1=e1 (preserves v20..v23!)
+    a.bl("bm_pair_1x")          # v0=e0, v1=e1 (preserves v20..v25!)
     a.mov_16b(16, 0); a.mov_16b(17, 1)
 
     for sub in (0, 1):
@@ -2837,16 +3078,14 @@ def emit_stage2_mc(a: AArch64Asm) -> None:
         a.add_imm(7, 7, 8); a.add_imm(8, 8, 16)
         a.sub_imm(9, 9, 1); a.cbnz(9, lbl_k)
 
-        a.fcmge_2d(4, 4, 16 if sub == 0 else 17)
-        a.and_16b(5, 4, 22)     # hit & mask99
-        a.and_16b(6, 4, 23)     # hit & mask999
-        a.add_reg(7, 22, 4)     # BUG FIX: x4 has i*8! Let's compute ptr cleanly:
-        a.insns.pop()
+        a.fcmge_2d(4, 4, 16 if sub == 0 else 17)    # hit mask
+        a.and_16b(5, 4, 22); a.faddp_d(5, 5)        # d5 = hit_w99_sum
+        a.and_16b(6, 4, 23); a.faddp_d(6, 6)        # d6 = hit_w999_sum
         a.lsl_imm(4, 10, 3)
-        a.add_reg(7, 22, 4); a.ld1r_2d(7, 7)        # {c[idx], c[idx]}
-        a.and_16b(5, 5, 7); a.faddp_d(5, 5)
+        a.ldr_d_reg(7, 22, 4)                       # d7 = c[idx]
+        a.fmul_d(5, 5, 7)
         a.ldr_x(8, 29, F_MCRC99_I); a.ldr_d_reg(9, 8, 4); a.fadd_d(9, 9, 5); a.str_d_reg(9, 8, 4)
-        a.and_16b(6, 6, 7); a.faddp_d(6, 6)
+        a.fmul_d(6, 6, 7)
         a.ldr_x(8, 29, F_MCRC999_I); a.ldr_d_reg(9, 8, 4); a.fadd_d(9, 9, 6); a.str_d_reg(9, 8, 4)
         a.label(lbl_done_sub)
 
@@ -2859,24 +3098,20 @@ def emit_stage2_mc(a: AArch64Asm) -> None:
     a.add_imm(19, 19, 2)
     a.b("mc2_loop")
 
-    # Normalize mc_es_99, mc_es_999, mc_rc_es99_i, mc_rc_es999_i
+    # Normalize mc_rc_es99_i by eff99 (F_TMP5) and mc_rc_es999_i by eff999 (F_TMP7)
     a.label("mc2_done")
-    a.ldr_x(19, 29, F_TMP0); a.ucvtf_d_x(10, 19)    # d10 = n99
-    a.ldr_x(20, 29, F_TMP1); a.ucvtf_d_x(11, 20)    # d11 = n999
     a.ldr_const_d(12, "ONE")
-    a.cbz(19, "mc2_z99")
-    a.ldr_d(0, 29, F_TMP2); a.fdiv_d(0, 0, 10); a.str_d(0, 29, F_MC_E99)
-    a.fdiv_d(10, 12, 10)        # inv_n99
-    a.b("mc2_chk999")
+    a.ldr_d(10, 29, F_TMP5)     # eff99
+    a.fcmp_d_zero(10); a.b_cond("le", "mc2_z99")
+    a.fdiv_d(10, 12, 10); a.b("mc2_chk999")
     a.label("mc2_z99")
-    a.str_x(XZR, 29, F_MC_E99); a.ldr_const_d(10, "ZERO")
+    a.ldr_const_d(10, "ZERO")
     a.label("mc2_chk999")
-    a.cbz(20, "mc2_z999")
-    a.ldr_d(0, 29, F_TMP3); a.fdiv_d(0, 0, 11); a.str_d(0, 29, F_MC_E999)
-    a.fdiv_d(11, 12, 11)        # inv_n999
-    a.b("mc2_norm_rc")
+    a.ldr_d(11, 29, F_TMP7)     # eff999
+    a.fcmp_d_zero(11); a.b_cond("le", "mc2_z999")
+    a.fdiv_d(11, 12, 11); a.b("mc2_norm_rc")
     a.label("mc2_z999")
-    a.str_x(XZR, 29, F_MC_E999); a.ldr_const_d(11, "ZERO")
+    a.ldr_const_d(11, "ZERO")
 
     a.label("mc2_norm_rc")
     a.ldr_x(21, 29, F_N)
@@ -2938,10 +3173,10 @@ def emit_stage3_is(a: AArch64Asm) -> None:
     a.cmp_reg(19, 1)
     a.b_cond("hs", "is_all_done")
 
-    # Seed 2-lane Xoshiro2d at F_MC_XO with STAGE_TAG_IS = GOLDEN_GAMMA
+    # Seed 2-lane Xoshiro2d at F_MC_XO with independent STAGE_TAG_IS (disjoint from MC streams!)
     a.add_imm(0, 29, F_MC_XO)
     a.ldr_x(1, 29, F_SEED)
-    a.mov_imm64(2, GOLDEN_GAMMA)
+    a.mov_imm64(2, STAGE_TAG_IS)
     a.mov_reg(3, 19)
     a.bl("seed_xoshiro2d")
 
@@ -3367,66 +3602,82 @@ def emit_stage3_is(a: AArch64Asm) -> None:
     a.fsub_d(6, 12, 2); a.fmul_d(6, 6, 2); a.fdiv_d(6, 6, 10)
     a.fmul_d(7, 3, 3); a.fdiv_d(6, 6, 7); a.str_d(6, 29, F_IS_VRF)
 
-    # Sort pairs descending by L & extract weighted IS VaR/ES at 99% & 99.9%
+    # Sort pairs descending by L & extract exact Acerbi-Tasche weighted IS VaR/ES at 99% & 99.9%
     a.label("is_sort_phase")
     a.ldr_x(0, 29, F_PAIRS_PTR)
     a.ldr_x(1, 29, F_N_IS)
     a.bl("sort_lw_desc")
 
     a.ldr_x(19, 29, F_N_IS)
-    a.ucvtf_d_x(10, 19)
+    a.ucvtf_d_x(10, 19)         # float(M_is)
     a.ldr_const_d(11, "ONE")
-    a.ldr_d(12, 29, F_A99); a.fsub_d(12, 11, 12)    # target99 = 1 - a99
-    a.ldr_d(13, 29, F_A999); a.fsub_d(13, 11, 13)   # target999 = 1 - a999
-    a.ldr_const_d(14, "ZERO")                       # cum_w
-    a.ldr_const_d(15, "ZERO")                       # cum_wl
-    a.movz(20, 0)                                   # got99
-    a.movz(21, 0)                                   # got999
-    a.ldr_x(22, 29, F_PAIRS_PTR)
-    a.movz(23, 0)                                   # j = 0..M_is-1
-    a.sub_imm(24, 19, 1)                            # M_is - 1
 
-    a.label("is_q_loop")
-    a.cmp_reg(23, 19)
-    a.b_cond("hs", "is_q_done")
-    a.lsl_imm(2, 23, 4)
-    a.add_reg(3, 22, 2)
-    a.ldr_d(0, 3, 0)            # L
-    a.ldr_d(1, 3, 8)            # W
-    a.fadd_d(14, 14, 1)         # cum_w
-    a.fmul_d(2, 1, 0); a.fadd_d(15, 15, 2)          # cum_wl
-    a.fdiv_d(3, 14, 10)         # cp = cum_w / M_is
+    for alpha_slot, var_slot, es_slot in (
+        (F_A99, F_IS_V99, F_IS_E99),
+        (F_A999, F_IS_V999, F_IS_E999),
+    ):
+        lbl_f = a.uid("is_q_find")
+        lbl_fd = a.uid("is_q_found")
+        lbl_s = a.uid("is_q_sum")
+        lbl_eq = a.uid("is_q_eq")
+        lbl_sd = a.uid("is_q_sdone")
+        lbl_fb = a.uid("is_q_fb")
+        lbl_ok = a.uid("is_q_ok")
 
-    a.cbnz(21, "is_chk_q99")
-    a.fcmp_d(3, 13); a.b_cond("ge", "is_set_q999")
-    a.cmp_reg(23, 24); a.b_cond("ne", "is_chk_q99")
-    a.label("is_set_q999")
-    a.str_d(0, 29, F_IS_V999)
-    a.fcmp_d_zero(14); a.b_cond("le", "is_es999_fb")
-    a.fdiv_d(4, 15, 14); a.str_d(4, 29, F_IS_E999); a.b("is_got999_ok")
-    a.label("is_es999_fb")
-    a.str_d(0, 29, F_IS_E999)
-    a.label("is_got999_ok")
-    a.movz(21, 1)
+        # target_w = M_is * (1.0 - alpha) -> d12
+        a.ldr_d(12, 29, alpha_slot); a.fsub_d(12, 11, 12); a.fmul_d(12, 12, 10)
+        a.ldr_x(22, 29, F_PAIRS_PTR)
+        a.sub_imm(24, 19, 1)    # M_is - 1
 
-    a.label("is_chk_q99")
-    a.cbnz(20, "is_q_next")
-    a.fcmp_d(3, 12); a.b_cond("ge", "is_set_q99")
-    a.cmp_reg(23, 24); a.b_cond("ne", "is_q_next")
-    a.label("is_set_q99")
-    a.str_d(0, 29, F_IS_V99)
-    a.fcmp_d_zero(14); a.b_cond("le", "is_es99_fb")
-    a.fdiv_d(4, 15, 14); a.str_d(4, 29, F_IS_E99); a.b("is_got99_ok")
-    a.label("is_es99_fb")
-    a.str_d(0, 29, F_IS_E99)
-    a.label("is_got99_ok")
-    a.movz(20, 1)
+        # Pass 1: find VaR = pairs[idx].L at first cum_w >= target_w (or M_is - 1)
+        a.ldr_const_d(14, "ZERO")   # cum_w
+        a.movz(23, 0)
+        a.label(lbl_f)
+        a.lsl_imm(2, 23, 4); a.add_reg(3, 22, 2)
+        a.ldr_d(0, 3, 0)            # L
+        a.ldr_d(1, 3, 8)            # W
+        a.fadd_d(14, 14, 1)
+        a.fcmp_d(14, 12); a.b_cond("ge", lbl_fd)
+        a.cmp_reg(23, 24); a.b_cond("eq", lbl_fd)
+        a.add_imm(23, 23, 1)
+        a.b(lbl_f)
 
-    a.label("is_q_next")
-    a.add_imm(23, 23, 1)
-    a.b("is_q_loop")
+        a.label(lbl_fd)
+        # d0 = var_val
+        a.str_d(0, 29, var_slot)
 
-    a.label("is_q_done")
+        # Pass 2: sum w_gt, wl_gt over L > var_val and w_eq over L == var_val (descending!)
+        a.ldr_const_d(13, "ZERO")   # w_gt
+        a.ldr_const_d(14, "ZERO")   # wl_gt
+        a.ldr_const_d(15, "ZERO")   # w_eq
+        a.movz(23, 0)
+        a.label(lbl_s)
+        a.cmp_reg(23, 19); a.b_cond("hs", lbl_sd)
+        a.lsl_imm(2, 23, 4); a.add_reg(3, 22, 2)
+        a.ldr_d(1, 3, 0)            # L_j
+        a.ldr_d(2, 3, 8)            # W_j
+        a.fcmp_d(1, 0)
+        a.b_cond("lt", lbl_sd)
+        a.b_cond("eq", lbl_eq)
+        a.fadd_d(13, 13, 2)
+        a.fmul_d(3, 2, 1); a.fadd_d(14, 14, 3)
+        a.add_imm(23, 23, 1); a.b(lbl_s)
+        a.label(lbl_eq)
+        a.fadd_d(15, 15, 2)
+        a.add_imm(23, 23, 1); a.b(lbl_s)
+
+        a.label(lbl_sd)
+        # rem_w = clamp(target_w - w_gt, 0.0, w_eq); eff_w = w_gt + rem_w
+        a.ldr_const_d(4, "ZERO")
+        a.fsub_d(5, 12, 13); a.fmax_d(5, 5, 4); a.fmin_d(5, 5, 15)  # d5 = rem_w
+        a.fadd_d(6, 13, 5)          # d6 = eff_w
+        a.fcmp_d_zero(6); a.b_cond("le", lbl_fb)
+        a.fmul_d(7, 0, 5); a.fadd_d(7, 7, 14); a.fdiv_d(7, 7, 6)
+        a.str_d(7, 29, es_slot); a.b(lbl_ok)
+        a.label(lbl_fb)
+        a.str_d(0, 29, es_slot)
+        a.label(lbl_ok)
+
     a.ldp_x_post(29, 30, SP, 16)
     a.ret()
 
@@ -3606,8 +3857,7 @@ def emit_main(a: AArch64Asm) -> None:
 
     # Allocate single zeroed anonymous scratch buffer for all derived/MC/IS buffers!
     # N_pad = (N + 3) & ~3 (4-obligor aligned for 4-wide Stage 3 Newton!)
-    a.add_imm(1, 22, 3); a.movz(2, 3); a.sub_reg(3, 1, 1)  # clean: (N+3) & ~3 via lsr+lsl
-    a.insns.pop(); a.insns.pop()
+    a.add_imm(1, 22, 3)
     a.lsr_imm(1, 1, 2); a.lsl_imm(1, 1, 2)
     a.str_x(1, 29, F_NPAD)      # x1 = N_pad
 
@@ -3752,6 +4002,22 @@ def emit_main(a: AArch64Asm) -> None:
     for slot in range(F_VAS_EL, F_IS_RC_SUM + 8, 8):
         a.str_x(XZR, 29, slot)
 
+    # Pre-touch scratch & output pages symmetrically before timing (matches C baselines!)
+    a.ldr_x(1, 29, F_SCR_BUF); a.ldr_x(2, 29, F_SCR_SIZE); a.movz(3, 0)
+    a.label("pretouch_scr")
+    a.cmp_reg(3, 2); a.b_cond("hs", "pretouch_out_init")
+    a.strb_reg(XZR, 1, 3)
+    a.add_imm(3, 3, 4096)
+    a.b("pretouch_scr")
+    a.label("pretouch_out_init")
+    a.ldr_x(1, 29, F_OUT_BUF); a.ldr_x(2, 29, F_OUT_SIZE); a.movz(3, 0)
+    a.label("pretouch_out")
+    a.cmp_reg(3, 2); a.b_cond("hs", "pretouch_done")
+    a.strb_reg(XZR, 1, 3)
+    a.add_imm(3, 3, 4096)
+    a.b("pretouch_out")
+    a.label("pretouch_done")
+
     # =================== START HARDWARE TIMER ===================
     a.isb()
     a.mrs_cntvct(0); a.str_x(0, 29, F_T_TOT0)
@@ -3889,10 +4155,11 @@ def emit_main(a: AArch64Asm) -> None:
     # Rule #1: TOCTOU-free output open + aliasing check + ftruncate(0) + write + checked close!
     a.bl("write_checked_output")
 
-    # Close input fd cleanly & exit(0)
+    # Close input fd cleanly (checked!) & exit(0)
     a.ldr_x(0, 29, F_IN_FD)
     a.movz(16, SYS_CLOSE)
     a.svc()
+    a.b_cond("cs", "exit_2")
     a.movz(0, 0)
     a.movz(16, SYS_EXIT)
     a.svc()
@@ -3906,8 +4173,63 @@ def emit_main(a: AArch64Asm) -> None:
 
 
 # ============================================================================
-# Standalone Mach-O Wrapper + Ad-Hoc Codesign
+# Standalone Mach-O Wrapper + Deterministic Inline SHA-256 Ad-Hoc CodeSignature
 # ============================================================================
+
+def _build_inline_codesig(img_before_sig: bytes, text_seg_size: int, ident: bytes = b"creditloss_silicon\x00") -> bytes:
+    """
+    Emit a 100% deterministic Apple Silicon ad-hoc Mach-O SuperBlob +
+    CodeDirectory (version 0x20400, SHA-256, 4 KB page slots) directly in
+    Python so dist/creditloss_silicon is byte-identical across all macOS / M1-M5
+    hosts without invoking external /usr/bin/codesign.
+    """
+    code_limit = len(img_before_sig)
+    page_shift = 12  # 4096 B code-hash pages
+    page_size = 1 << page_shift
+    n_code_slots = (code_limit + page_size - 1) // page_size
+
+    cd_hdr_size = 88  # CodeDirectory v0x20400 fixed header size
+    ident_off = cd_hdr_size
+    hash_off = ident_off + len(ident)
+    hashes = bytearray()
+    for p in range(n_code_slots):
+        chunk = img_before_sig[p * page_size : min((p + 1) * page_size, code_limit)]
+        hashes.extend(hashlib.sha256(chunk).digest())
+
+    cd_len = hash_off + len(hashes)
+    cd_hdr = struct.pack(
+        ">IIIIIIIIIBBBBIIIIQQQQ",
+        0xFADE0C02,     # CSMAGIC_CODEDIRECTORY
+        cd_len,         # length
+        0x00020400,     # version 2.4.0 (execSeg fields)
+        0x00000002,     # flags = CS_ADHOC
+        hash_off,       # hashOffset
+        ident_off,      # identOffset
+        0,              # nSpecialSlots
+        n_code_slots,   # nCodeSlots
+        code_limit,     # codeLimit
+        32,             # hashSize (SHA-256)
+        2,              # hashType (CS_HASHTYPE_SHA256)
+        0,              # platform
+        page_shift,     # pageSize (log2 = 12 -> 4096 B)
+        0,              # spare2
+        0,              # scatterOffset
+        0,              # teamOffset
+        0,              # spare3
+        0,              # codeLimit64
+        0,              # execSegBase (__TEXT fileoff)
+        text_seg_size,  # execSegLimit (__TEXT filesize)
+        1,              # execSegFlags (CS_EXECSEG_MAIN_BINARY)
+    )
+    assert len(cd_hdr) == cd_hdr_size
+    cd_blob = cd_hdr + ident + bytes(hashes)
+
+    # SuperBlob (12 B header + 8 B BlobIndex[0] + CodeDirectory) padded to 16 B
+    sb_len = 20 + len(cd_blob)
+    sb = struct.pack(">IIIII", 0xFADE0CC0, sb_len, 1, 0, 20) + cd_blob
+    pad = (-len(sb)) & 15
+    return sb + b"\x00" * pad
+
 
 def build_macho(code_bytes: bytes, const_bytes: bytes, text_off: int, const_off: int) -> bytes:
     page = 0x4000
@@ -3919,7 +4241,13 @@ def build_macho(code_bytes: bytes, const_bytes: bytes, text_off: int, const_off:
     symtab = struct.pack("<IBBHQ", 1, 0x0F, 1, 0, 0x100000000 + text_off)
     symoff = text_seg_size
     stroff = symoff + len(symtab)
-    le_size = len(symtab) + len(strtab)
+    sig_off = (stroff + len(strtab) + 15) & ~15
+
+    # Pre-compute deterministic signature size (depends only on sig_off!)
+    dummy_sig = _build_inline_codesig(bytes(sig_off), text_seg_size)
+    sig_size = len(dummy_sig)
+    le_filesize = (sig_off - text_seg_size) + sig_size
+    le_vmsize = ((le_filesize + page - 1) // page) * page
 
     seg_pz = struct.pack("<II16sQQQQIIII", 0x19, 72, b"__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0, 0, 0)
     sect_text = struct.pack(
@@ -3942,7 +4270,7 @@ def build_macho(code_bytes: bytes, const_bytes: bytes, text_off: int, const_off:
     )
     seg_le = struct.pack(
         "<II16sQQQQIIII",
-        0x19, 72, b"__LINKEDIT", 0x100000000 + text_seg_size, page, text_seg_size, le_size, 1, 1, 0, 0,
+        0x19, 72, b"__LINKEDIT", 0x100000000 + text_seg_size, le_vmsize, text_seg_size, le_filesize, 1, 1, 0, 0,
     )
 
     def lc_pad8(raw: bytes) -> bytes:
@@ -3960,19 +4288,26 @@ def build_macho(code_bytes: bytes, const_bytes: bytes, text_off: int, const_off:
     lc_build = struct.pack("<IIIIII", 0x32, 24, 1, 0x000E0000, 0x000E0000, 0)
     lc_symtab = struct.pack("<IIIIII", 0x02, 24, symoff, 1, stroff, len(strtab))
     lc_dysymtab = struct.pack("<20I", 0x0B, 80, 0, 0, 0, 1, 1, 0, *([0] * 12))
+    lc_codesig = struct.pack("<IIII", 0x1D, 16, sig_off, sig_size)
 
-    cmds = seg_pz + seg_text + seg_le + dylinker + dylib + lc_main + lc_build + lc_symtab + lc_dysymtab
-    hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 9, len(cmds), 0x00200085, 0)
+    cmds = (
+        seg_pz + seg_text + seg_le + dylinker + dylib
+        + lc_main + lc_build + lc_symtab + lc_dysymtab + lc_codesig
+    )
+    hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 10, len(cmds), 0x00200085, 0)
     assert len(hdr) + len(cmds) <= text_off
 
-    buf = bytearray(text_seg_size + le_size)
+    buf = bytearray(sig_off)
     buf[: len(hdr)] = hdr
     buf[len(hdr) : len(hdr) + len(cmds)] = cmds
     buf[text_off : text_off + len(code_bytes)] = code_bytes
     buf[const_off : const_off + len(const_bytes)] = const_bytes
     buf[symoff : symoff + len(symtab)] = symtab
     buf[stroff : stroff + len(strtab)] = strtab
-    return bytes(buf)
+
+    sig_blob = _build_inline_codesig(bytes(buf), text_seg_size)
+    assert len(sig_blob) == sig_size
+    return bytes(buf) + sig_blob
 
 
 def compile_binary(out_path: Path = OUT_BIN) -> Path:
@@ -4006,7 +4341,6 @@ def compile_binary(out_path: Path = OUT_BIN) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(macho)
     os.chmod(out_path, 0o755)
-    subprocess.run(["codesign", "-s", "-", "-f", str(out_path)], check=True, capture_output=True)
 
     size = out_path.stat().st_size
     print(

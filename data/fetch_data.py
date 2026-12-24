@@ -88,9 +88,11 @@ EXPECTED_DERIVED_FILES = sorted(
 EXPECTED_ALL_FILES = sorted(EXPECTED_RAW_FILES + EXPECTED_DERIVED_FILES)
 
 # Segment definitions mapping Fed CHGDEL columns & FDIC Call Report balances.
-# Through-the-cycle LGD priors follow BCBS CRE32 Foundation IRB / supervisory
-# conventions (45% senior unsecured C&I, 35% CRE, 25% Residential RE,
-# 75% Credit Card / QRRE, 50% Other Consumer & Ag), transparently documented.
+# Through-the-cycle LGD priors used for charge-off-to-PD proxy scaling:
+# 45% senior unsecured C&I aligns with BCBS CRE32 Foundation-IRB corporate
+# senior unsecured LGD; CRE (35%), Residential RE (25%), Credit Cards (75%),
+# and Other Consumer & Ag (50%) are stylized supervisory/industry TTC LGD
+# assumptions (CRE32 does not prescribe Foundation-IRB retail LGDs).
 SEGMENTS = [
     {
         "id": 0,
@@ -227,11 +229,14 @@ def basel_cre31_correlation(pd: float, basel_class: str) -> float:
 
 def calibrate_vasicek_from_rates(rates: np.ndarray) -> dict[str, float]:
     """
-    Exact Vasicek (2002) single-factor MLE on quarterly default-rate series p_t in (0, 1):
+    Vasicek (2002) single-factor probit-moment calibration with unbiased sample
+    variance (ddof=1) on quarterly PD-proxy series p_t in (0, 1):
       Under Vasicek: Phi^-1(p_t) = (Phi^-1(PD) + sqrt(rho) * Z_t) / sqrt(1 - rho)
       => Y_t = Phi^-1(p_t) ~ N(mu_Y, sigma_Y^2)
-      => rho_hat = sigma_Y^2 / (1 + sigma_Y^2)
+      => rho_hat = s_Y^2 / (1 + s_Y^2)   [s_Y^2 uses ddof=1]
       => PD_hat  = Phi(mu_Y * sqrt(1 - rho_hat))
+    Note: when applied to autocorrelated net charge-offs / constant assumed LGD,
+    cyclical LGD variation and serial correlation are absorbed into rho_hat.
     """
     p_clean = np.clip(rates, 1e-4, 0.999)
     y = norm.ppf(p_clean)
@@ -239,12 +244,12 @@ def calibrate_vasicek_from_rates(rates: np.ndarray) -> dict[str, float]:
     var_y = float(np.var(y, ddof=1))
     rho = var_y / (1.0 + var_y)
     rho = float(np.clip(rho, 0.01, 0.50))
-    pd_mle = float(norm.cdf(mu_y * math.sqrt(1.0 - rho)))
+    pd_probit = float(norm.cdf(mu_y * math.sqrt(1.0 - rho)))
     pd_mean = float(np.mean(p_clean))
     return {
-        "n_quarters": int(len(p_clean)),
+        "n_quarters": len(p_clean),
         "pd_ttc_mean": pd_mean,
-        "pd_vasicek_mle": pd_mle,
+        "pd_vasicek_mle": pd_probit,
         "rho_vasicek_mle": rho,
         "y_mean": mu_y,
         "y_std": float(math.sqrt(var_y)),
@@ -331,6 +336,18 @@ def download_all() -> dict[str, str]:
     return sources
 
 
+def default_raw_sources() -> dict[str, str]:
+    """Canonical source URLs for all raw primary files."""
+    sources: dict[str, str] = {}
+    for fname, url in FED_CHGDEL_URLS.items():
+        sources[f"data/raw/{fname}"] = url
+    for sid in FRED_SERIES:
+        sources[f"data/raw/fred_{sid}.csv"] = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}"
+    fdic_rel = f"data/raw/fdic_insured_banks_{FDIC_REPDTE}.json"
+    sources[fdic_rel] = f"{FDIC_API_BASE}?filters={urllib.parse.quote(FDIC_FILTER)}"
+    return sources
+
+
 def build_derived_and_manifest(sources: dict[str, str]) -> None:
     """Build deterministic derived CSV/JSON artifacts and write data/manifest.json."""
     chg = parse_fed_table((RAW_DIR / "fed_chgallsa.htm").read_bytes())
@@ -346,8 +363,8 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
     chgdel_csv = DATA_DIR / "fed_chgdel_quarterly.csv"
     fieldnames = [
         "quarter",
-        "chg_total", "chg_ci", "chg_cre", "chg_res", "chg_cc", "chg_con_oth", "chg_ag",
-        "del_total", "del_ci", "del_cre", "del_res", "del_cc", "del_con_oth", "del_ag",
+        "chg_total", "chg_ci", "chg_cre", "chg_res", "chg_con_all", "chg_cc", "chg_con_oth", "chg_ag",
+        "del_total", "del_ci", "del_cre", "del_res", "del_con_all", "del_cc", "del_con_oth", "del_ag",
     ]
     panel_rows: list[dict[str, object]] = []
     for q in quarters:
@@ -359,6 +376,7 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
             "chg_ci": c.get("ci"),
             "chg_cre": c.get("cre"),
             "chg_res": c.get("res"),
+            "chg_con_all": c.get("con_all"),
             "chg_cc": c.get("cc"),
             "chg_con_oth": c.get("con_oth"),
             "chg_ag": c.get("ag"),
@@ -366,6 +384,7 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
             "del_ci": d.get("ci"),
             "del_cre": d.get("cre"),
             "del_res": d.get("res"),
+            "del_con_all": d.get("con_all"),
             "del_cc": d.get("cc"),
             "del_con_oth": d.get("con_oth"),
             "del_ag": d.get("ag"),
@@ -378,11 +397,12 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
         for r in panel_rows:
             w.writerow({k: ("" if v is None else f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
 
-    # Cross-verify latest quarter against FRED CSVs
-    fred_checks: dict[str, dict[str, float]] = {}
+    # Cross-verify latest quarter against ALL 10 FRED CSVs (scope: latest quarter 2026:3)
+    fred_checks: dict[str, dict[str, object]] = {}
     fred_map = [
         ("CORALACBS", "chg_total"),
         ("CORBLACBS", "chg_ci"),
+        ("CORCACBS", "chg_con_all"),
         ("CORCCACBS", "chg_cc"),
         ("CORSFRMACBS", "chg_res"),
         ("DRALACBS", "del_total"),
@@ -407,7 +427,13 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
         diff = abs(float(fed_val) - last_val)
         if diff > 0.02:
             raise RuntimeError(f"FRED vs Fed CHGDEL mismatch for {sid}: fed={fed_val}, fred={last_val}")
-        fred_checks[sid] = {"date": last_dt, "fred": last_val, "fed_chgdel": float(fed_val), "abs_diff": round(diff, 6)}
+        fred_checks[sid] = {
+            "scope": "latest_quarter_only",
+            "date": last_dt,
+            "fred": last_val,
+            "fed_chgdel": float(fed_val),
+            "abs_diff": round(diff, 6),
+        }
 
     # 2. Calibrate 5-segment Vasicek PDs, empirical rho_s, and 5x5 cross-sector correlation matrix
     # Note: Fed charge-off rates are annualized percentages (e.g., 0.55 = 0.55%/yr).
@@ -432,8 +458,10 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
             [float(r[seg["del_col"]]) if r[seg["del_col"]] is not None else np.nan for r in common_quarters],
             dtype=np.float64,
         )
-        # Implied annual default rate from charge-offs / LGD (floor at 0.0005 = 5 bps for probit stability)
-        # Note: negative net charge-offs (net recoveries) occur in benign RERES quarters; floor at 5 bps.
+        # Empirical PD proxy = clipped (annualized net charge-off rate / assumed TTC LGD),
+        # floored at 5 bps (0.0005) for probit stability when observed net charge-offs are <= 0.
+        raw_pd_latest = (float(chg_arr[-1]) / 100.0) / lgd
+        pd_latest_hit_floor = bool(raw_pd_latest <= 0.0005)
         pd_series = np.clip((chg_arr / 100.0) / lgd, 0.0005, 0.50)
         cal = calibrate_vasicek_from_rates(pd_series)
 
@@ -462,8 +490,9 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
                 "chg_peak_pct": round(gfc_peak_chg, 4),
                 "chg_peak_quarter": gfc_peak_qtr,
                 "pd_ttc_mean": round(cal["pd_ttc_mean"], 6),
-                "pd_vasicek_mle": round(cal["pd_vasicek_mle"], 6),
+                "pd_vasicek_probit": round(cal["pd_vasicek_mle"], 6),
                 "pd_latest_2026q3": round(cal["p_latest"], 6),
+                "pd_latest_hit_5bp_floor": pd_latest_hit_floor,
                 "rho_empirical_vasicek": round(cal["rho_vasicek_mle"], 6),
                 "rho_basel_cre31": round(basel_rho, 6),
                 "n_quarters": cal["n_quarters"],
@@ -480,7 +509,10 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
         raise RuntimeError(f"Non-PD cross-sector correlation matrix: min_eig={np.min(eigvals)}")
     chol_mat = np.linalg.cholesky(corr_mat)
 
-    # 3. Process FDIC BankFind active insured banks (2026 Q3, ACTIVE:1 AND INSFDIC:1)
+    # 3. Process FDIC BankFind active insured institutions (2026 Q3, ACTIVE:1 AND INSFDIC:1)
+    # Note: data/raw/fdic_insured_banks_20260930.json is canonically sorted & serialized from
+    # paginated BankFind API JSON responses. Includes all FDIC-insured charter classes
+    # (N, SM, NM, SI, SB, SL, OI).
     fdic_raw = json.loads((RAW_DIR / f"fdic_insured_banks_{FDIC_REPDTE}.json").read_text(encoding="utf-8"))
     records = fdic_raw["records"]
 
@@ -491,16 +523,40 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
         x = float(v)
         return x if math.isfinite(x) and x > 0.0 else 0.0
 
+    # Accounting identity verification: FDIC LNRERES ALREADY INCLUDES LNRELOC (HELOCs)
+    # per official FDIC risview_properties.yaml. Verify LNRE == LNRERES + LNRENRES +
+    # LNRECONS + LNREMULT + LNREAG (without LNRELOC) across institutions with LNRELOC > 0!
+    n_with_heloc = 0
+    n_identity_match_without_heloc = 0
+    n_identity_match_with_heloc = 0
+    bkclass_counts: dict[str, int] = {}
+
     bank_rows: list[dict[str, object]] = []
     for rec in records:
+        bk = str(rec.get("BKCLASS", "")).strip()
+        bkclass_counts[bk] = bkclass_counts.get(bk, 0) + 1
+
         asset_k = fval(rec, "ASSET")
         lnlsgr_k = fval(rec, "LNLSGR")
         ci_k = fval(rec, "LNCI")
         cre_k = fval(rec, "LNRENRES") + fval(rec, "LNRECONS") + fval(rec, "LNREMULT")
-        res_k = fval(rec, "LNRERES") + fval(rec, "LNRELOC")
+        # CRITICAL: FDIC LNRERES already includes LNRELOC (revolving 1-4 family HELOCs).
+        # Never add LNRELOC to LNRERES!
+        res_k = fval(rec, "LNRERES")
+        lnre_k = fval(rec, "LNRE")
+        lnreloc_k = fval(rec, "LNRELOC")
+        lnreag_k = fval(rec, "LNREAG")
+        re_sum5_k = res_k + cre_k + lnreag_k
+        if lnreloc_k > 0.0:
+            n_with_heloc += 1
+            if abs(lnre_k - re_sum5_k) <= 5.0:
+                n_identity_match_without_heloc += 1
+            if abs(lnre_k - (re_sum5_k + lnreloc_k)) <= 5.0:
+                n_identity_match_with_heloc += 1
+
         cc_k = fval(rec, "LNCRCD")
         con_other_k = max(fval(rec, "LNCON") - cc_k, 0.0)
-        ag_k = fval(rec, "LNAG") + fval(rec, "LNREAG")
+        ag_k = fval(rec, "LNAG") + lnreag_k
         oth_k = con_other_k + ag_k
         mapped_loans_k = ci_k + cre_k + res_k + cc_k + oth_k
         bank_rows.append(
@@ -508,7 +564,7 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
                 "cert": int(rec["CERT"]),
                 "name": str(rec.get("NAME", "")).strip(),
                 "state": str(rec.get("STALP", "")).strip(),
-                "bkclass": str(rec.get("BKCLASS", "")).strip(),
+                "bkclass": bk,
                 "repdte": str(rec.get("REPDTE", FDIC_REPDTE)),
                 "asset_m": round(asset_k / 1000.0, 3),
                 "eqtot_m": round(fval(rec, "EQTOT") / 1000.0, 3),
@@ -525,6 +581,12 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
                 "ead_oth_m": round(oth_k / 1000.0, 3),
                 "ead_mapped_m": round(mapped_loans_k / 1000.0, 3),
             }
+        )
+
+    if n_with_heloc == 0 or (n_identity_match_without_heloc / n_with_heloc) < 0.99:
+        raise RuntimeError(
+            f"FDIC LNRE accounting identity failed: {n_identity_match_without_heloc}/{n_with_heloc} "
+            f"matched without LNRELOC (with LNRELOC: {n_identity_match_with_heloc})"
         )
 
     banks_csv = DATA_DIR / "fdic_insured_banks.csv"
@@ -596,11 +658,27 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
     top100_mapped_bn = round(sum(float(r["ead_m"]) for r in portfolio_rows) / 1000.0, 2)
     top100_tier1_bn = round(sum(float(b["rbct1_m"]) for b in top100) / 1000.0, 2)
 
+    top100_bkclass: dict[str, int] = {}
+    for b in top100:
+        bk = str(b["bkclass"])
+        top100_bkclass[bk] = top100_bkclass.get(bk, 0) + 1
+
     calibration = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "methodology_notes": {
+            "pd_estimator": "empirical_pd_proxy_from_net_chargeoffs_over_assumed_ttc_lgd_with_5bp_floor",
+            "rho_variance_estimator": "sample_unbiased_ddof1_probit_moments",
+            "lgd_priors": (
+                "C&I 45% aligns with BCBS CRE32 Foundation-IRB senior unsecured corporate LGD; "
+                "CRE 35%, RES 25%, CC 75%, OTH 50% are stylized supervisory/industry TTC LGD assumptions"
+            ),
+            "fdic_raw_json_note": "canonically sorted by (-ASSET, CERT) and re-serialized from paginated BankFind JSON",
+        },
         "fed_chgdel_window": {
-            "start_quarter": str(common_quarters[0]["quarter"]),
-            "end_quarter": str(common_quarters[-1]["quarter"]),
+            "start_quarter_common": str(common_quarters[0]["quarter"]),
+            "end_quarter_common": str(common_quarters[-1]["quarter"]),
+            "start_quarter_full_release": str(panel_rows[0]["quarter"]),
+            "end_quarter_full_release": str(panel_rows[-1]["quarter"]),
             "n_quarters_common": n_common,
             "n_quarters_total": len(panel_rows),
         },
@@ -608,7 +686,15 @@ def build_derived_and_manifest(sources: dict[str, str]) -> None:
         "fdic_snapshot": {
             "repdte": FDIC_REPDTE,
             "filter": FDIC_FILTER,
-            "n_insured_banks": len(bank_rows),
+            "n_insured_institutions": len(bank_rows),
+            "bkclass_counts_all": dict(sorted(bkclass_counts.items())),
+            "bkclass_counts_top100": dict(sorted(top100_bkclass.items())),
+            "lnre_accounting_identity": {
+                "formula": "LNRE == LNRERES + LNRENRES + LNRECONS + LNREMULT + LNREAG (LNRERES includes LNRELOC)",
+                "n_institutions_with_heloc": n_with_heloc,
+                "n_matching_within_5k_without_heloc": n_identity_match_without_heloc,
+                "n_matching_within_5k_with_heloc": n_identity_match_with_heloc,
+            },
             "system_total_assets_bn": total_sys_assets_bn,
             "system_gross_loans_bn": total_sys_loans_bn,
             "system_mapped_5seg_loans_bn": total_sys_mapped_bn,
@@ -787,11 +873,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Alias for --download: refresh raw primary data and rebuild manifest.",
     )
+    grp.add_argument(
+        "--rebuild-derived",
+        action="store_true",
+        help="Rebuild deterministic derived files & manifest offline from existing data/raw/.",
+    )
     args = ap.parse_args(argv)
 
     if args.download or args.refresh:
         sources = download_all()
         build_derived_and_manifest(sources)
+        return verify_manifest()
+    if args.rebuild_derived:
+        build_derived_and_manifest(default_raw_sources())
         return verify_manifest()
     return verify_manifest()
 

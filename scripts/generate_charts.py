@@ -62,7 +62,7 @@ def chart_benchmark_speedup(bench: dict) -> None:
 
     engines = [
         "Python\nNumPy/SciPy",
-        "Scalar C\n(-O3 native)",
+        "Scalar C\n(-O3 no-vec)",
         "NEON-C\n(-O3 native)",
         "creditloss_silicon\n(Raw ARM64+NEON)",
     ]
@@ -82,7 +82,10 @@ def chart_benchmark_speedup(bench: dict) -> None:
     ax1.set_xticks(x)
     ax1.set_xticklabels(engines, fontsize=8.8)
     ax1.set_ylabel("Median Runtime (ms, log scale)")
-    ax1.set_title("Full 3-Stage Pipeline Latency\n(N=436 FDIC Bank Buckets, K=5 Factors)", fontsize=11.5, fontweight="bold", pad=10)
+    ax1.set_title(
+        f"Full 3-Stage Pipeline Latency\n(N={sa['n_obligors']} FDIC Buckets, K={sa['n_factors']} Factors)",
+        fontsize=11.5, fontweight="bold", pad=10,
+    )
     ax1.grid(axis="y", alpha=0.55)
     ax1.set_ylim(20, max(tot_vals) * 3.4)
     ax1.legend(loc="upper right", fontsize=8.4, framealpha=0.92)
@@ -98,13 +101,13 @@ def chart_benchmark_speedup(bench: dict) -> None:
 
     speed_txt = (
         f"Total Speedup (creditloss_silicon):\n"
-        f"  vs Python/NumPy/SciPy : {sp['python_total']:.1f}x\n"
-        f"  vs Scalar C (-O3)     : {sp['scalar_c_total']:.2f}x\n"
-        f"  vs NEON-C (-O3)       : {sp['neon_c_total']:.2f}x"
+        f"  vs Python/NumPy/SciPy  : {sp['python_total']:.1f}x\n"
+        f"  vs Scalar C (no-vec)   : {sp['scalar_c_total']:.2f}x\n"
+        f"  vs Matched NEON-C (-O3): {sp['neon_c_total']:.2f}x"
     )
     ax1.text(
         0.03, 0.04, speed_txt, transform=ax1.transAxes,
-        fontsize=8.1, family="monospace", va="bottom", ha="left",
+        fontsize=8.0, family="monospace", va="bottom", ha="left",
         bbox={"boxstyle": "round,pad=0.42", "facecolor": BG_DARK, "edgecolor": CYAN, "alpha": 0.94},
     )
 
@@ -115,7 +118,11 @@ def chart_benchmark_speedup(bench: dict) -> None:
     bars = ax2.barh(engines, tp_vals, color=colors, height=0.55)
     ax2.invert_yaxis()
     ax2.set_xlabel("Throughput (Million Obligor-Scenarios / sec)")
-    ax2.set_title("Stage-2 Monte Carlo Throughput\n(200,000 Scenarios x 436 Exposures = 87.2M Pairs)", fontsize=11.5, fontweight="bold", pad=10)
+    pairs_m = sb["total_obligor_scenarios"] / 1e6
+    ax2.set_title(
+        f"Stage-2 Monte Carlo Throughput\n(200,000 Scenarios x {sb['n_obligors']} Exposures = {pairs_m:.1f}M Pairs)",
+        fontsize=11.5, fontweight="bold", pad=10,
+    )
     ax2.grid(axis="x", alpha=0.55)
     ax2.set_xlim(0, max(tp_vals) * 1.30)
 
@@ -157,30 +164,38 @@ def chart_loss_distribution_is(bench: dict, emp: dict) -> None:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.2, 5.6), dpi=300)
     fig.subplots_adjust(wspace=0.38, top=0.83, bottom=0.15, left=0.07, right=0.91)
 
-    # Panel 1: Vasicek ASRF Limit Convergence
+    # Panel 1: Vasicek ASRF Limit Convergence (Acerbi-Tasche ES, uniform 100k MC + 1 SE error bars)
     ns = [r["n_obligors"] for r in conv]
     mc_var = [r["mc_var_999"] / 1000.0 for r in conv]
+    mc_var_se = [r["mc_var_999_se"] / 1000.0 for r in conv]
     mc_es = [r["mc_es_999"] / 1000.0 for r in conv]
+    mc_es_se = [r["mc_es_999_se"] / 1000.0 for r in conv]
     vas_var = conv[0]["vas_var_999"] / 1000.0
     vas_es = conv[0]["vas_es_999"] / 1000.0
 
-    ax1.plot(ns, mc_es, "o-", color=AMBER, linewidth=2.2, markersize=6, label="Finite-N MC ES 99.9%")
+    ax1.errorbar(
+        ns, mc_es, yerr=mc_es_se, fmt="o-", color=AMBER, capsize=3,
+        linewidth=2.2, markersize=6, label="Finite-N MC ES 99.9% (Acerbi-Tasche, +/-1 SE)",
+    )
     ax1.axhline(vas_es, color=AMBER, linestyle="--", linewidth=1.4, alpha=0.85,
-                label=f"Exact Vasicek ASRF ES 99.9% (USD {vas_es:.1f}B)")
-    ax1.plot(ns, mc_var, "s-", color=CYAN, linewidth=2.2, markersize=6, label="Finite-N MC VaR 99.9%")
+                label=f"Exact Vasicek ASRF ES 99.9% (USD {vas_es:.2f}B)")
+    ax1.errorbar(
+        ns, mc_var, yerr=mc_var_se, fmt="s-", color=CYAN, capsize=3,
+        linewidth=2.2, markersize=6, label="Finite-N MC VaR 99.9% (100k MC, +/-1 SE)",
+    )
     ax1.axhline(vas_var, color=CYAN, linestyle="--", linewidth=1.4, alpha=0.85,
-                label=f"Exact Vasicek ASRF VaR 99.9% (USD {vas_var:.1f}B)")
+                label=f"Exact Vasicek ASRF VaR 99.9% (USD {vas_var:.2f}B)")
     ax1.fill_between(ns, vas_var, mc_var, color=CYAN, alpha=0.14, label="Granularity / Name-Concentration Add-On")
 
     ax1.set_xscale("log")
     ax1.set_xticks(ns)
     ax1.set_xticklabels([str(v) for v in ns])
-    ax1.set_xlabel("Number of Homogeneous Obligors N (USD 1T Exposure, PD=1.5%, LGD=45%, rho=0.18)")
+    ax1.set_xlabel("Homogeneous Obligors N (USD 1T Exposure, PD=1.5%, LGD=45%, rho=0.18, 100k MC)")
     ax1.set_ylabel("Portfolio Tail Loss (USD Billions)")
     ax1.set_title("Convergence to Exact Vasicek ASRF Limit", fontsize=11.5, fontweight="bold", pad=10)
-    ax1.set_ylim(74, 108)
+    ax1.set_ylim(72, max(mc_es) + 8)
     ax1.grid(True, alpha=0.5)
-    ax1.legend(loc="upper right", fontsize=8.0, framealpha=0.92)
+    ax1.legend(loc="upper right", fontsize=7.6, framealpha=0.92)
 
     # Panel 2: Glasserman-Li Two-Step IS Tail Probability & VRF
     xs = [r["threshold_bn"] for r in ladder]
@@ -208,12 +223,12 @@ def chart_loss_distribution_is(bench: dict, emp: dict) -> None:
 
     l3 = ax2_r.bar(
         xs, vrfs, width=20, color=EMERALD, alpha=0.26, edgecolor=EMERALD, linewidth=1.2,
-        label="Variance Reduction Factor (VRF, right)", zorder=2,
+        label="Equal-Sample VRF vs Crude MC (right)", zorder=2,
     )
     ax2_r.set_yscale("log")
-    ax2_r.set_ylim(20, 14000)
+    ax2_r.set_ylim(20, max(vrfs) * 6.0)
     ax2_r.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}x"))
-    ax2_r.set_ylabel("Variance Reduction Factor vs Crude MC (log)", color=EMERALD)
+    ax2_r.set_ylabel("Equal-Sample VRF vs Crude MC (log)", color=EMERALD)
     ax2_r.tick_params(axis="y", colors=EMERALD)
     ax2_r.spines["right"].set_color(EMERALD)
     ax2_r.spines["left"].set_color(CYAN)
@@ -265,15 +280,15 @@ def chart_us_banks_euler_rc(emp: dict) -> None:
     h = 0.36
 
     ax1.barh(y - h / 2, ead_sh, height=h, color=SLATE, label="Share of Top-100 Mapped Loan EAD (%)")
-    ax1.barh(y + h / 2, rc_sh, height=h, color=AMBER, label="Share of Exact 99.9% Euler ES Risk (%)")
+    ax1.barh(y + h / 2, rc_sh, height=h, color=AMBER, label="Whole-Bank Share of 99.9% MC Euler ES (%)")
     ax1.invert_yaxis()
     ax1.set_yticks(y)
     ax1.set_yticklabels(names, fontsize=9.0)
     ax1.set_xlabel("Share of Top-100 System Total (%)")
-    ax1.set_title("Top-10 US FDIC-Insured Banks (2026 Q3)\nLoan Exposure vs Tail Risk Contribution", fontsize=11.0, fontweight="bold", pad=10)
+    ax1.set_title("Top-10 US FDIC-Insured Institutions (2026 Q3)\nWhole-Bank Exposure vs 100k-MC Euler ES RC", fontsize=10.8, fontweight="bold", pad=10)
     ax1.grid(axis="x", alpha=0.5)
-    ax1.legend(loc="lower right", fontsize=8.2, framealpha=0.92)
-    ax1.set_xlim(0, max(max(ead_sh), max(rc_sh)) * 1.28)
+    ax1.legend(loc="lower right", fontsize=8.0, framealpha=0.92)
+    ax1.set_xlim(0, max(max(ead_sh), max(rc_sh)) * 1.32)
 
     for yi, b in zip(y, top10):
         ax1.text(
@@ -289,17 +304,17 @@ def chart_us_banks_euler_rc(emp: dict) -> None:
     sw = 0.34
 
     ax2.bar(sx - sw / 2, s_ead, width=sw, color=CYAN, alpha=0.85, label="Mapped EAD Share (%)")
-    ax2.bar(sx + sw / 2, s_rc, width=sw, color=CORAL, alpha=0.90, label="99.9% Euler ES RC Share (%)")
+    ax2.bar(sx + sw / 2, s_rc, width=sw, color=CORAL, alpha=0.90, label="99.9% MC Euler ES RC Share (%)")
     ax2.set_xticks(sx)
     ax2.set_xticklabels(
         [f"{s['code']}\n(rho={s['rho_empirical']:.2f}\nvs B3={s['rho_basel_cre31']:.2f})" for s in segs],
         fontsize=8.2,
     )
     ax2.set_ylabel("Portfolio Share (%)")
-    ax2.set_title("Segment Tail-Risk Attribution & Asset Correlation\n(Fed CHGDEL 1991-2026 Q3 vs Basel III CRE31)", fontsize=11.0, fontweight="bold", pad=10)
+    ax2.set_title("Segment Tail-Risk Attribution & Asset Correlation\n(Fed CHGDEL 1985-2026 Q3; 1991-2026 Q3 Common Window)", fontsize=10.6, fontweight="bold", pad=10)
     ax2.grid(axis="y", alpha=0.5)
     ax2.set_ylim(0, max(max(s_ead), max(s_rc)) * 1.24)
-    ax2.legend(loc="upper right", fontsize=8.2, framealpha=0.92)
+    ax2.legend(loc="upper right", fontsize=8.0, framealpha=0.92)
 
     for i, s in enumerate(segs):
         ax2.text(
@@ -309,9 +324,10 @@ def chart_us_banks_euler_rc(emp: dict) -> None:
 
     snap = emp["fdic_snapshot"]
     reg = emp["regimes"]["empirical_ttc_multifactor"]
+    decomp = emp["granularity_and_multifactor_decomposition"]
     fig.suptitle(
-        f"Real US Insured Banking Portfolio (2026 Q3 FDIC, USD {snap['top100_mapped_5seg_loans_bn']/1000:.2f}T Mapped Loans) — Exact Euler ES99.9% = USD {reg['mc_es_999_bn']:.1f}B",
-        fontsize=11.8, fontweight="bold", y=0.96, color=TEXT_MAIN,
+        f"US Top-100 Insured Institutions (2026 Q3 FDIC, USD {snap['top100_mapped_5seg_loans_bn']/1000:.2f}T Mapped Loans) — 100k-MC Euler ES99.9% = USD {reg['mc_es_999_bn']:.1f}B +/- {decomp['mc_5factor_es_999_se_bn']:.1f}B",
+        fontsize=11.3, fontweight="bold", y=0.96, color=TEXT_MAIN,
     )
     fig.savefig(DOCS_DIR / "us_banks_euler_rc.png", dpi=300)
     plt.close(fig)

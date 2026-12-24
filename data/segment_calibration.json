@@ -1,61 +1,85 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "methodology_notes": {
+    "pd_estimator": "empirical_pd_proxy_from_net_chargeoffs_over_assumed_ttc_lgd_with_5bp_floor",
+    "rho_variance_estimator": "sample_unbiased_ddof1_probit_moments",
+    "lgd_priors": "C&I 45% aligns with BCBS CRE32 Foundation-IRB senior unsecured corporate LGD; CRE 35%, RES 25%, CC 75%, OTH 50% are stylized supervisory/industry TTC LGD assumptions",
+    "fdic_raw_json_note": "canonically sorted by (-ASSET, CERT) and re-serialized from paginated BankFind JSON"
+  },
   "fed_chgdel_window": {
-    "start_quarter": "1991:1",
-    "end_quarter": "2026:3",
+    "start_quarter_common": "1991:1",
+    "end_quarter_common": "2026:3",
+    "start_quarter_full_release": "1985:1",
+    "end_quarter_full_release": "2026:3",
     "n_quarters_common": 143,
     "n_quarters_total": 167
   },
   "fred_cross_verification": {
     "CORALACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 0.54,
       "fed_chgdel": 0.54,
       "abs_diff": 0.0
     },
     "CORBLACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 0.55,
       "fed_chgdel": 0.55,
       "abs_diff": 0.0
     },
+    "CORCACBS": {
+      "scope": "latest_quarter_only",
+      "date": "2026-07-01",
+      "fred": 2.62,
+      "fed_chgdel": 2.62,
+      "abs_diff": 0.0
+    },
     "CORCCACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 3.64,
       "fed_chgdel": 3.64,
       "abs_diff": 0.0
     },
     "CORSFRMACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 0.0,
       "fed_chgdel": 0.0,
       "abs_diff": 0.0
     },
     "DRALACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 1.39,
       "fed_chgdel": 1.39,
       "abs_diff": 0.0
     },
     "DRBLACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 1.27,
       "fed_chgdel": 1.27,
       "abs_diff": 0.0
     },
     "DRCCLACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 2.83,
       "fed_chgdel": 2.83,
       "abs_diff": 0.0
     },
     "DRCRELEXFACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 1.48,
       "fed_chgdel": 1.48,
       "abs_diff": 0.0
     },
     "DRSFRMACBS": {
+      "scope": "latest_quarter_only",
       "date": "2026-07-01",
       "fred": 1.81,
       "fed_chgdel": 1.81,
@@ -65,14 +89,37 @@
   "fdic_snapshot": {
     "repdte": "20260930",
     "filter": "REPDTE:20260930 AND ACTIVE:1 AND INSFDIC:1",
-    "n_insured_banks": 4214,
+    "n_insured_institutions": 4214,
+    "bkclass_counts_all": {
+      "N": 659,
+      "NM": 2378,
+      "OI": 9,
+      "SB": 199,
+      "SI": 227,
+      "SL": 43,
+      "SM": 699
+    },
+    "bkclass_counts_top100": {
+      "N": 37,
+      "NM": 24,
+      "OI": 1,
+      "SB": 6,
+      "SI": 2,
+      "SM": 30
+    },
+    "lnre_accounting_identity": {
+      "formula": "LNRE == LNRERES + LNRENRES + LNRECONS + LNREMULT + LNREAG (LNRERES includes LNRELOC)",
+      "n_institutions_with_heloc": 3242,
+      "n_matching_within_5k_without_heloc": 3225,
+      "n_matching_within_5k_with_heloc": 3
+    },
     "system_total_assets_bn": 26770.69,
     "system_gross_loans_bn": 14262.36,
-    "system_mapped_5seg_loans_bn": 11362.74,
-    "top100_mapped_5seg_loans_bn": 8334.24,
-    "top100_share_of_mapped_pct": 73.35,
-    "top100_tier1_capital_bn": 1765.38,
-    "n_top100_segment_buckets": 436
+    "system_mapped_5seg_loans_bn": 11049.4,
+    "top100_mapped_5seg_loans_bn": 8105.91,
+    "top100_share_of_mapped_pct": 73.36,
+    "top100_tier1_capital_bn": 1764.71,
+    "n_top100_segment_buckets": 435
   },
   "segments": [
     {
@@ -88,8 +135,9 @@
       "chg_peak_pct": 2.57,
       "chg_peak_quarter": "2009:3",
       "pd_ttc_mean": 0.014867,
-      "pd_vasicek_mle": 0.014593,
+      "pd_vasicek_probit": 0.014593,
       "pd_latest_2026q3": 0.012222,
+      "pd_latest_hit_5bp_floor": false,
       "rho_empirical_vasicek": 0.079608,
       "rho_basel_cre31": 0.177062,
       "n_quarters": 143
@@ -107,8 +155,9 @@
       "chg_peak_pct": 2.85,
       "chg_peak_quarter": "2009:4",
       "pd_ttc_mean": 0.013125,
-      "pd_vasicek_mle": 0.011953,
+      "pd_vasicek_probit": 0.011953,
       "pd_latest_2026q3": 0.003429,
+      "pd_latest_hit_5bp_floor": false,
       "rho_empirical_vasicek": 0.247752,
       "rho_basel_cre31": 0.182254,
       "n_quarters": 143
@@ -126,8 +175,9 @@
       "chg_peak_pct": 2.8,
       "chg_peak_quarter": "2009:4",
       "pd_ttc_mean": 0.014136,
-      "pd_vasicek_mle": 0.012782,
+      "pd_vasicek_probit": 0.012782,
       "pd_latest_2026q3": 0.0005,
+      "pd_latest_hit_5bp_floor": true,
       "rho_empirical_vasicek": 0.244883,
       "rho_basel_cre31": 0.15,
       "n_quarters": 143
@@ -145,8 +195,9 @@
       "chg_peak_pct": 10.54,
       "chg_peak_quarter": "2009:4",
       "pd_ttc_mean": 0.059205,
-      "pd_vasicek_mle": 0.059152,
+      "pd_vasicek_probit": 0.059152,
       "pd_latest_2026q3": 0.048533,
+      "pd_latest_hit_5bp_floor": false,
       "rho_empirical_vasicek": 0.027504,
       "rho_basel_cre31": 0.04,
       "n_quarters": 143
@@ -164,8 +215,9 @@
       "chg_peak_pct": 3.36,
       "chg_peak_quarter": "2009:2",
       "pd_ttc_mean": 0.022316,
-      "pd_vasicek_mle": 0.022264,
+      "pd_vasicek_probit": 0.022264,
       "pd_latest_2026q3": 0.027,
+      "pd_latest_hit_5bp_floor": false,
       "rho_empirical_vasicek": 0.031336,
       "rho_basel_cre31": 0.089529,
       "n_quarters": 143

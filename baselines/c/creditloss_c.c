@@ -39,7 +39,8 @@
 
 #define GOLDEN_GAMMA 0x9E3779B97F4A7C15ULL
 #define STAGE_TAG_MC 0ULL
-#define STAGE_TAG_IS 0x9E3779B97F4A7C15ULL
+#define STAGE_TAG_IS 0xD1B54A32D192ED03ULL
+#define TRIG_MAX_PROBE 524288.0
 #define TWO_PI       6.283185307179586476925286766559
 #define INV_SQRT2    0.70710678118654752440084436210485
 #define INV_SQRT2PI  0.39894228040143267793994605993438
@@ -181,7 +182,13 @@ static double norm_ppf(double p) {
             (((((b[0]*r + b[1])*r + b[2])*r + b[3])*r + b[4])*r + 1.0);
     }
     /* One cancellation-free Halley refinement step on lower tail pm <= 0.5 */
-    double e = 0.5 * erfc(-x * INV_SQRT2) - pm;
+    double e;
+    if (pm >= 0.25) {
+        /* Near 0.5: avoid 1.0 - erf cancellation via 0.5*erf(x/sqrt(2)) - (pm - 0.5) */
+        e = 0.5 * erf(x * INV_SQRT2) - (pm - 0.5);
+    } else {
+        e = 0.5 * erfc(-x * INV_SQRT2) - pm;
+    }
     double u = e * sqrt(TWO_PI) * exp(0.5 * x * x);
     x -= u / (1.0 + 0.5 * x * u);
     return upper ? -x : x;
@@ -317,6 +324,7 @@ static int run_probe(int in_fd, const struct stat *st_in, const char *out_path,
         if (!is_finite_f64(x[i])) return 5;
         if (hdr.op_id == 0u && x[i] <= 0.0) return 6;
         if (hdr.op_id == 1u && x[i] > 709.782712893384) return 6;
+        if ((hdr.op_id == 2u || hdr.op_id == 3u) && fabs(x[i]) > TRIG_MAX_PROBE) return 6;
         if (hdr.op_id == 5u && (x[i] <= 0.0 || x[i] >= 1.0)) return 6;
     }
 
@@ -403,7 +411,7 @@ int main(int argc, char **argv) {
     if (magic == MAGIC_PROBE) {
         int rc = run_probe(in_fd, &st_in, argv[2], in_buf, in_size);
         munmap(in_buf, in_size);
-        (void)close(in_fd);
+        if (close(in_fd) != 0 && rc == 0) rc = 2;
         return rc;
     }
     if (magic != MAGIC_IN || in_size < sizeof(InHeader)) {
@@ -455,10 +463,14 @@ int main(int argc, char **argv) {
             (void)close(in_fd);
             return 5;
         }
-        if (k >= K && hdr.is_mu[k] != 0.0) {
-            munmap(in_buf, in_size);
-            (void)close(in_fd);
-            return 4;
+        if (k >= K) {
+            uint64_t mbits;
+            memcpy(&mbits, &hdr.is_mu[k], sizeof(mbits));
+            if (mbits != 0ULL) {
+                munmap(in_buf, in_size);
+                (void)close(in_fd);
+                return 4;
+            }
         }
         if (k < K && fabs(hdr.is_mu[k]) > 12.0) {
             munmap(in_buf, in_size);
@@ -543,11 +555,34 @@ int main(int argc, char **argv) {
 
     size_t out_size = sizeof(OutHeader) + 6u * N * sizeof(double);
     uint8_t *out_buf = (uint8_t *)calloc(1, out_size);
-    if (!out_buf) {
+    double *L_raw  = (hdr.flags & FLAG_MC) ? (double *)malloc(hdr.n_mc * sizeof(double)) : NULL;
+    double *L_work = (hdr.flags & FLAG_MC) ? (double *)malloc(hdr.n_mc * sizeof(double)) : NULL;
+    double *p_cond = (hdr.flags & FLAG_IS) ? (double *)malloc(N * sizeof(double)) : NULL;
+    double *q_cond = (hdr.flags & FLAG_IS) ? (double *)malloc(N * sizeof(double)) : NULL;
+    uint8_t *defs  = (hdr.flags & FLAG_IS) ? (uint8_t *)malloc(N) : NULL;
+    LWPair *pairs  = (hdr.flags & FLAG_IS) ? (LWPair *)malloc(hdr.n_is * sizeof(LWPair)) : NULL;
+    if (!out_buf ||
+        ((hdr.flags & FLAG_MC) && (!L_raw || !L_work)) ||
+        ((hdr.flags & FLAG_IS) && (!p_cond || !q_cond || !defs || !pairs))) {
+        free(L_raw); free(L_work); free(p_cond); free(q_cond); free(defs); free(pairs);
+        free(out_buf);
         free(c); free(d_vec); free(sqrt_rho); free(b_vec); free(d_over_b); free(a_tilde);
         munmap(in_buf, in_size);
         (void)close(in_fd);
         return 7;
+    }
+
+    /* Pre-touch scratch & output pages symmetrically before timing (matches ARM64!) */
+    memset(out_buf, 0, out_size);
+    if (hdr.flags & FLAG_MC) {
+        memset(L_raw, 0, hdr.n_mc * sizeof(double));
+        memset(L_work, 0, hdr.n_mc * sizeof(double));
+    }
+    if (hdr.flags & FLAG_IS) {
+        memset(p_cond, 0, N * sizeof(double));
+        memset(q_cond, 0, N * sizeof(double));
+        memset(defs, 0, N);
+        memset(pairs, 0, hdr.n_is * sizeof(LWPair));
     }
 
     OutHeader *oh = (OutHeader *)out_buf;
@@ -651,14 +686,6 @@ int main(int argc, char **argv) {
 
     if (hdr.flags & FLAG_MC) {
         const size_t M = hdr.n_mc;
-        double *L_raw = (double *)malloc(M * sizeof(double));
-        double *L_work = (double *)malloc(M * sizeof(double));
-        if (!L_raw || !L_work) {
-            free(L_raw); free(L_work); free(out_buf);
-            free(c); free(d_vec); free(sqrt_rho); free(b_vec); free(d_over_b); free(a_tilde);
-            munmap(in_buf, in_size); (void)close(in_fd);
-            return 7;
-        }
         double sum_L = 0.0, sum_L2 = 0.0, sum_Lx = 0.0;
         uint64_t n_x = 0;
         double Z[8];
@@ -712,19 +739,36 @@ int main(int argc, char **argv) {
         mc_tail_se_x = sqrt(mc_tail_prob_x * (1.0 - mc_tail_prob_x) / (double)M);
         mc_tail_es_x = (n_x > 0) ? (sum_Lx / (double)n_x) : 0.0;
 
-        /* Pass 2: replay ONLY tail scenarios L_raw[m] >= mc_var_99 */
-        uint64_t n99 = 0, n999 = 0;
-        double sum_es99 = 0.0, sum_es999 = 0.0;
+        /* Exact Acerbi-Tasche (2002) discrete ES & boundary-prorated Euler RC */
+        uint64_t n99_gt = 0, n99_eq = 0, n999_gt = 0, n999_eq = 0;
+        double sum_gt99 = 0.0, sum_gt999 = 0.0;
+        for (size_t m = 0; m < M; ++m) {
+            double lm = L_raw[m];
+            if (lm > mc_var_99) { n99_gt++; sum_gt99 += lm; }
+            else if (lm == mc_var_99) { n99_eq++; }
+            if (lm > mc_var_999) { n999_gt++; sum_gt999 += lm; }
+            else if (lm == mc_var_999) { n999_eq++; }
+        }
+        double rem99 = (double)M * (1.0 - hdr.alpha_99) - (double)n99_gt;
+        if (rem99 < 0.0) rem99 = 0.0;
+        if (rem99 > (double)n99_eq) rem99 = (double)n99_eq;
+        double theta99 = (n99_eq > 0) ? (rem99 / (double)n99_eq) : 0.0;
+        double eff99 = (double)n99_gt + rem99;
+        mc_es_99 = (eff99 > 0.0) ? ((sum_gt99 + rem99 * mc_var_99) / eff99) : 0.0;
+
+        double rem999 = (double)M * (1.0 - hdr.alpha_999) - (double)n999_gt;
+        if (rem999 < 0.0) rem999 = 0.0;
+        if (rem999 > (double)n999_eq) rem999 = (double)n999_eq;
+        double theta999 = (n999_eq > 0) ? (rem999 / (double)n999_eq) : 0.0;
+        double eff999 = (double)n999_gt + rem999;
+        mc_es_999 = (eff999 > 0.0) ? ((sum_gt999 + rem999 * mc_var_999) / eff999) : 0.0;
+
+        /* Pass 2: replay ONLY tail scenarios L_raw[m] >= mc_var_99 with exact boundary weights */
         for (size_t m = 0; m < M; ++m) {
             double lm = L_raw[m];
             if (lm < mc_var_99) continue;
-            int in999 = (lm >= mc_var_999);
-            n99++;
-            sum_es99 += lm;
-            if (in999) {
-                n999++;
-                sum_es999 += lm;
-            }
+            double w99 = (lm > mc_var_99) ? 1.0 : theta99;
+            double w999 = (lm > mc_var_999) ? 1.0 : ((lm == mc_var_999) ? theta999 : 0.0);
             uint64_t st[4];
             xoshiro_seed(st, hdr.seed, STAGE_TAG_MC, (uint64_t)m);
             for (size_t k = 0; k < K; k += 2) {
@@ -740,30 +784,26 @@ int main(int argc, char **argv) {
                 const double *at0 = a_tilde + i * K;
                 for (size_t k = 0; k < K; ++k) dot0 += at0[k] * Z[k];
                 if (e0 <= d_over_b[i] - dot0) {
-                    mc_rc_es99_i[i] += c[i];
-                    if (in999) mc_rc_es999_i[i] += c[i];
+                    mc_rc_es99_i[i] += c[i] * w99;
+                    if (w999 > 0.0) mc_rc_es999_i[i] += c[i] * w999;
                 }
                 if (i + 1 < N) {
                     double dot1 = 0.0;
                     const double *at1 = a_tilde + (i + 1) * K;
                     for (size_t k = 0; k < K; ++k) dot1 += at1[k] * Z[k];
                     if (e1 <= d_over_b[i + 1] - dot1) {
-                        mc_rc_es99_i[i + 1] += c[i + 1];
-                        if (in999) mc_rc_es999_i[i + 1] += c[i + 1];
+                        mc_rc_es99_i[i + 1] += c[i + 1] * w99;
+                        if (w999 > 0.0) mc_rc_es999_i[i + 1] += c[i + 1] * w999;
                     }
                 }
             }
         }
-        mc_es_99 = (n99 > 0) ? (sum_es99 / (double)n99) : 0.0;
-        mc_es_999 = (n999 > 0) ? (sum_es999 / (double)n999) : 0.0;
         for (size_t i = 0; i < N; ++i) {
-            if (n99 > 0) mc_rc_es99_i[i] /= (double)n99;
-            if (n999 > 0) mc_rc_es999_i[i] /= (double)n999;
+            if (eff99 > 0.0) mc_rc_es99_i[i] /= eff99;
+            if (eff999 > 0.0) mc_rc_es999_i[i] /= eff999;
             mc_es99_rc_sum += mc_rc_es99_i[i];
             mc_es999_rc_sum += mc_rc_es999_i[i];
         }
-        free(L_raw);
-        free(L_work);
     }
     uint64_t t_s2_1 = read_cntvct();
 
@@ -776,16 +816,6 @@ int main(int argc, char **argv) {
 
     if (hdr.flags & FLAG_IS) {
         const size_t Mis = hdr.n_is;
-        double *p_cond = (double *)malloc(N * sizeof(double));
-        double *q_cond = (double *)malloc(N * sizeof(double));
-        uint8_t *defs  = (uint8_t *)malloc(N);
-        LWPair *pairs  = (LWPair *)malloc(Mis * sizeof(LWPair));
-        if (!p_cond || !q_cond || !defs || !pairs) {
-            free(p_cond); free(q_cond); free(defs); free(pairs); free(out_buf);
-            free(c); free(d_vec); free(sqrt_rho); free(b_vec); free(d_over_b); free(a_tilde);
-            munmap(in_buf, in_size); (void)close(in_fd);
-            return 7;
-        }
 
         double half_mu2 = 0.0;
         for (size_t k = 0; k < K; ++k) half_mu2 += 0.5 * hdr.is_mu[k] * hdr.is_mu[k];
@@ -893,27 +923,38 @@ int main(int argc, char **argv) {
         is_mean_theta = sum_theta / (double)Mis;
         is_hit_rate = (double)n_hits / (double)Mis;
 
+        /* Exact Acerbi-Tasche (2002) weighted IS VaR & boundary-prorated ES */
         qsort(pairs, Mis, sizeof(LWPair), cmp_lw_desc);
-        double target99 = 1.0 - hdr.alpha_99;
-        double target999 = 1.0 - hdr.alpha_999;
-        double cum_w = 0.0, cum_wl = 0.0;
-        int got99 = 0, got999 = 0;
-        for (size_t j = 0; j < Mis; ++j) {
-            cum_w += pairs[j].W;
-            cum_wl += pairs[j].W * pairs[j].L;
-            double cp = cum_w / (double)Mis;
-            if (!got999 && (cp >= target999 || j + 1 == Mis)) {
-                is_var_999 = pairs[j].L;
-                is_es_999 = (cum_w > 0.0) ? (cum_wl / cum_w) : pairs[j].L;
-                got999 = 1;
+        double alphas[2] = {hdr.alpha_99, hdr.alpha_999};
+        double vars[2] = {0.0, 0.0}, ess[2] = {0.0, 0.0};
+        for (int qi = 0; qi < 2; ++qi) {
+            double target_w = (double)Mis * (1.0 - alphas[qi]);
+            double cum_w = 0.0;
+            size_t idx = Mis - 1;
+            for (size_t j = 0; j < Mis; ++j) {
+                cum_w += pairs[j].W;
+                if (cum_w >= target_w) { idx = j; break; }
             }
-            if (!got99 && (cp >= target99 || j + 1 == Mis)) {
-                is_var_99 = pairs[j].L;
-                is_es_99 = (cum_w > 0.0) ? (cum_wl / cum_w) : pairs[j].L;
-                got99 = 1;
+            double var_val = pairs[idx].L;
+            double w_gt = 0.0, wl_gt = 0.0, w_eq = 0.0;
+            for (size_t j = 0; j < Mis; ++j) {
+                if (pairs[j].L < var_val) break;
+                if (pairs[j].L > var_val) {
+                    w_gt += pairs[j].W;
+                    wl_gt += pairs[j].W * pairs[j].L;
+                } else {
+                    w_eq += pairs[j].W;
+                }
             }
+            double rem_w = target_w - w_gt;
+            if (rem_w < 0.0) rem_w = 0.0;
+            if (rem_w > w_eq) rem_w = w_eq;
+            double eff_w = w_gt + rem_w;
+            vars[qi] = var_val;
+            ess[qi] = (eff_w > 0.0) ? ((wl_gt + var_val * rem_w) / eff_w) : var_val;
         }
-        free(p_cond); free(q_cond); free(defs); free(pairs);
+        is_var_99 = vars[0]; is_es_99 = ess[0];
+        is_var_999 = vars[1]; is_es_999 = ess[1];
     }
     uint64_t t_s3_1 = read_cntvct();
     uint64_t t_total_1 = read_cntvct();
@@ -952,6 +993,7 @@ int main(int argc, char **argv) {
     /* Rule #3: Post-Compute Output Finiteness Guard on ALL scalars & arrays */
     for (int i = 0; i < 32; ++i) {
         if (!is_finite_f64(oh->f[i])) {
+            free(L_raw); free(L_work); free(p_cond); free(q_cond); free(defs); free(pairs);
             free(out_buf);
             free(c); free(d_vec); free(sqrt_rho); free(b_vec); free(d_over_b); free(a_tilde);
             munmap(in_buf, in_size); (void)close(in_fd);
@@ -961,6 +1003,7 @@ int main(int argc, char **argv) {
     const double *out_arr = (const double *)(out_buf + sizeof(OutHeader));
     for (size_t i = 0; i < 6u * N; ++i) {
         if (!is_finite_f64(out_arr[i])) {
+            free(L_raw); free(L_work); free(p_cond); free(q_cond); free(defs); free(pairs);
             free(out_buf);
             free(c); free(d_vec); free(sqrt_rho); free(b_vec); free(d_over_b); free(a_tilde);
             munmap(in_buf, in_size); (void)close(in_fd);
@@ -969,9 +1012,10 @@ int main(int argc, char **argv) {
     }
 
     int rc = write_checked_output(in_fd, &st_in, argv[2], out_buf, out_size);
+    free(L_raw); free(L_work); free(p_cond); free(q_cond); free(defs); free(pairs);
     free(out_buf);
     free(c); free(d_vec); free(sqrt_rho); free(b_vec); free(d_over_b); free(a_tilde);
     munmap(in_buf, in_size);
-    (void)close(in_fd);
+    if (close(in_fd) != 0 && rc == 0) rc = 2;
     return rc;
 }

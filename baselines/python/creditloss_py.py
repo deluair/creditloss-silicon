@@ -44,7 +44,7 @@ PROBE_HEADER_SIZE = struct.calcsize(PROBE_HEADER_FMT)
 assert PROBE_HEADER_SIZE == 32
 
 STAGE_TAG_MC = 0
-STAGE_TAG_IS = 0x9E3779B97F4A7C15
+STAGE_TAG_IS = 0xD1B54A32D192ED03
 GOLDEN_GAMMA = 0x9E3779B97F4A7C15
 
 # 32-point Gauss-Legendre nodes/weights on [-1, 1]
@@ -419,13 +419,29 @@ def run_creditloss_python(in_bytes: bytes) -> bytes:
         mc_tail_se_x = math.sqrt(mc_tail_prob_x * (1.0 - mc_tail_prob_x) / float(n_mc))
         mc_tail_es_x = float(np.mean(L_raw[mask_x])) if n_x > 0 else 0.0
 
-        # Pass 2: replay ONLY tail scenarios L_raw >= mc_var_99 for exact Euler RC
+        # Exact Acerbi-Tasche (2002) discrete ES & boundary-prorated Euler RC
+        n99_gt = int(np.sum(L_raw > mc_var_99))
+        n99_eq = int(np.sum(L_raw == mc_var_99))
+        sum_gt99 = float(np.sum(L_raw[L_raw > mc_var_99]))
+        rem99 = min(max(float(n_mc) * (1.0 - alpha_99) - n99_gt, 0.0), float(n99_eq))
+        theta99 = (rem99 / float(n99_eq)) if n99_eq > 0 else 0.0
+        eff99 = float(n99_gt) + rem99
+        mc_es_99 = ((sum_gt99 + rem99 * mc_var_99) / eff99) if eff99 > 0.0 else 0.0
+
+        n999_gt = int(np.sum(L_raw > mc_var_999))
+        n999_eq = int(np.sum(L_raw == mc_var_999))
+        sum_gt999 = float(np.sum(L_raw[L_raw > mc_var_999]))
+        rem999 = min(max(float(n_mc) * (1.0 - alpha_999) - n999_gt, 0.0), float(n999_eq))
+        theta999 = (rem999 / float(n999_eq)) if n999_eq > 0 else 0.0
+        eff999 = float(n999_gt) + rem999
+        mc_es_999 = ((sum_gt999 + rem999 * mc_var_999) / eff999) if eff999 > 0.0 else 0.0
+
+        # Pass 2: replay ONLY tail scenarios L_raw >= mc_var_99 with exact Acerbi-Tasche boundary weights
         tail_idx = np.nonzero(L_raw >= mc_var_99)[0]
         n99 = len(tail_idx)
-        mask_999_sub = L_raw[tail_idx] >= mc_var_999
-        n999 = int(np.sum(mask_999_sub))
-        mc_es_99 = float(np.mean(L_raw[tail_idx]))
-        mc_es_999 = float(np.mean(L_raw[tail_idx[mask_999_sub]]))
+        L_tail = L_raw[tail_idx]
+        w99_sub = np.where(L_tail > mc_var_99, 1.0, theta99)
+        w999_sub = np.where(L_tail > mc_var_999, 1.0, np.where(L_tail == mc_var_999, theta999, 0.0))
 
         if n99 > 0:
             s_t = _xoshiro_seed_lanes(seed, STAGE_TAG_MC, tail_idx.astype(np.uint64))
@@ -438,14 +454,14 @@ def run_creditloss_python(in_bytes: bytes) -> bytes:
             for i in range(0, n_ob, 2):
                 e0, e1 = _box_muller_pair(s_t)
                 th0 = d_over_b[i] - (a_tilde[:, i] @ Zt)
-                hit0 = e0 <= th0
-                mc_rc_es99_i[i] = c[i] * float(np.sum(hit0)) / float(n99)
-                mc_rc_es999_i[i] = c[i] * float(np.sum(hit0 & mask_999_sub)) / float(n999)
+                hit0 = (e0 <= th0).astype(np.float64)
+                mc_rc_es99_i[i] = (c[i] * float(np.dot(hit0, w99_sub)) / eff99) if eff99 > 0.0 else 0.0
+                mc_rc_es999_i[i] = (c[i] * float(np.dot(hit0, w999_sub)) / eff999) if eff999 > 0.0 else 0.0
                 if i + 1 < n_ob:
                     th1 = d_over_b[i + 1] - (a_tilde[:, i + 1] @ Zt)
-                    hit1 = e1 <= th1
-                    mc_rc_es99_i[i + 1] = c[i + 1] * float(np.sum(hit1)) / float(n99)
-                    mc_rc_es999_i[i + 1] = c[i + 1] * float(np.sum(hit1 & mask_999_sub)) / float(n999)
+                    hit1 = (e1 <= th1).astype(np.float64)
+                    mc_rc_es99_i[i + 1] = (c[i + 1] * float(np.dot(hit1, w99_sub)) / eff99) if eff99 > 0.0 else 0.0
+                    mc_rc_es999_i[i + 1] = (c[i + 1] * float(np.dot(hit1, w999_sub)) / eff999) if eff999 > 0.0 else 0.0
         mc_es99_rc_sum = float(np.sum(mc_rc_es99_i))
         mc_es999_rc_sum = float(np.sum(mc_rc_es999_i))
     t_s2_1 = time.perf_counter_ns()
@@ -569,21 +585,25 @@ def run_creditloss_python(in_bytes: bytes) -> bytes:
         is_hit_rate = n_hits / float(n_is)
         is_tail_es_rc_sum = float(np.sum(is_rc_tail_i))
 
-        # Weighted IS empirical quantiles & ES (descending sort by L_is)
+        # Exact Acerbi-Tasche (2002) weighted IS empirical quantiles & boundary-prorated ES
         order = np.argsort(-L_is, kind="mergesort")
         L_desc = L_is[order]
         W_desc = W_is[order]
-        cum_p = np.cumsum(W_desc) / float(n_is)
+        cum_w = np.cumsum(W_desc)
         for alpha_a, is_999 in ((alpha_99, False), (alpha_999, True)):
-            target = 1.0 - alpha_a
-            idx = int(np.searchsorted(cum_p, target, side="left"))
+            target_w = float(n_is) * (1.0 - alpha_a)
+            idx = int(np.searchsorted(cum_w, target_w, side="left"))
             if idx >= n_is:
                 idx = n_is - 1
             var_val = float(L_desc[idx])
-            w_slice = W_desc[: idx + 1]
-            l_slice = L_desc[: idx + 1]
-            w_sum = float(np.sum(w_slice))
-            es_val = float(np.dot(w_slice, l_slice) / w_sum) if w_sum > 0.0 else var_val
+            gt_mask = L_desc > var_val
+            eq_mask = L_desc == var_val
+            w_gt = float(np.sum(W_desc[gt_mask]))
+            wl_gt = float(np.dot(W_desc[gt_mask], L_desc[gt_mask]))
+            w_eq = float(np.sum(W_desc[eq_mask]))
+            rem_w = min(max(target_w - w_gt, 0.0), w_eq)
+            eff_w = w_gt + rem_w
+            es_val = ((wl_gt + var_val * rem_w) / eff_w) if eff_w > 0.0 else var_val
             if is_999:
                 is_var_999, is_es_999 = var_val, es_val
             else:
