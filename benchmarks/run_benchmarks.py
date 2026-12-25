@@ -80,19 +80,27 @@ def get_neon_counts(bin_path: Path) -> dict[str, int]:
     }
 
 
-def run_native_median(exe: Path, in_path: Path, out_path: Path, n_runs: int = 5) -> dict:
-    # 1 warmup run
-    subprocess.run([str(exe), str(in_path), str(out_path)], check=True)
-    runs = []
-    for _ in range(n_runs):
-        subprocess.run([str(exe), str(in_path), str(out_path)], check=True)
-        runs.append(unpack_output(out_path.read_bytes()))
-    runs.sort(key=lambda r: r["ns_total"])
-    med = runs[len(runs) // 2]
-    med["all_ns_total"] = [int(r["ns_total"]) for r in runs]
-    med["min_ns_total"] = int(runs[0]["ns_total"])
-    med["max_ns_total"] = int(runs[-1]["ns_total"])
-    return med
+def run_native_interleaved(
+    exes: dict[str, Path], in_path: Path, td_p: Path, prefix: str, n_runs: int = 5
+) -> dict[str, dict]:
+    # 1 warmup run per binary
+    for name, exe in exes.items():
+        subprocess.run([str(exe), str(in_path), str(td_p / f"{prefix}_warm_{name}.out")], check=True)
+    recs: dict[str, list[dict]] = {name: [] for name in exes}
+    for rep in range(n_runs):
+        for name, exe in exes.items():
+            out_p = td_p / f"{prefix}_{name}_{rep}.out"
+            subprocess.run([str(exe), str(in_path), str(out_p)], check=True)
+            recs[name].append(unpack_output(out_p.read_bytes()))
+    meds: dict[str, dict] = {}
+    for name, runs in recs.items():
+        runs.sort(key=lambda r: r["ns_total"])
+        med = runs[len(runs) // 2]
+        med["all_ns_total"] = [int(r["ns_total"]) for r in runs]
+        med["min_ns_total"] = int(runs[0]["ns_total"])
+        med["max_ns_total"] = int(runs[-1]["ns_total"])
+        meds[name] = med
+    return meds
 
 
 def run_python_median(in_bytes: bytes, n_runs: int = 3) -> dict:
@@ -152,16 +160,48 @@ def run_benchmarks() -> None:
         pin_a.write_bytes(in_a)
 
         print(f"Running Suite A (N={n_ob}, K=5, M_mc=100,000, M_is=10,000; Python mu* precompute={mu_bench_ms:.2f} ms)...")
-        r_arm_a = run_native_median(BIN_ARM64, pin_a, td_p / "a_arm.out", n_runs=5)
-        r_simd_a = run_native_median(BIN_SIMD, pin_a, td_p / "a_simd.out", n_runs=5)
-        r_c_a = run_native_median(BIN_C, pin_a, td_p / "a_c.out", n_runs=5)
+        native_exes = {"arm64": BIN_ARM64, "neon_c": BIN_SIMD, "scalar_c": BIN_C}
+        med_a = run_native_interleaved(native_exes, pin_a, td_p, "suite_a", n_runs=5)
+        r_arm_a, r_simd_a, r_c_a = med_a["arm64"], med_a["neon_c"], med_a["scalar_c"]
         r_py_a = run_python_median(in_a, n_runs=3)
 
-        # Verify strict parity across all 4 engines
+        # Verify strict parity across all 4 engines + record exact Fair-C FP64 parity receipt
+        scalar_parity_fields = (
+            "vas_el", "vas_ul", "vas_var_99", "vas_var_999", "vas_es_99", "vas_es_999",
+            "mc_el", "mc_ul", "mc_var_99", "mc_var_999", "mc_es_99", "mc_es_999",
+            "mc_tail_prob_x", "mc_tail_se_x", "mc_tail_es_x",
+            "is_tail_prob_x", "is_tail_se_x", "is_tail_es_x", "is_vrf", "is_ess",
+            "is_mean_theta", "is_hit_rate", "is_var_99", "is_var_999", "is_es_99", "is_es_999",
+        )
+        array_parity_fields = (
+            "vas_el_i", "vas_var999_i", "vas_es999_i",
+            "mc_rc_es99_i", "mc_rc_es999_i", "is_rc_tail_i",
+        )
         for name, ref in (("python", r_py_a), ("scalar_c", r_c_a), ("neon_c", r_simd_a)):
             for field in ("vas_el", "vas_ul", "vas_var_999", "vas_es_999", "mc_el", "mc_var_999", "mc_es_999", "is_tail_prob_x", "is_tail_es_x"):
                 rel = abs(r_arm_a[field] - ref[field]) / max(abs(ref[field]), 1e-12)
                 assert rel < 1e-9, f"Parity mismatch vs {name} on {field}: arm={r_arm_a[field]}, ref={ref[field]}"
+
+        fair_c_max_abs = 0.0
+        fair_c_max_rel = 0.0
+        fair_c_worst_field = ""
+        for field in scalar_parity_fields:
+            ad = abs(r_arm_a[field] - r_simd_a[field])
+            rd = ad / max(abs(r_arm_a[field]), 1e-12)
+            assert rd < 1e-9, f"Fair-C parity mismatch on {field}: {r_arm_a[field]} vs {r_simd_a[field]}"
+            fair_c_max_abs = max(fair_c_max_abs, ad)
+            if rd > fair_c_max_rel:
+                fair_c_max_rel = rd
+                fair_c_worst_field = field
+        for field in array_parity_fields:
+            diff = np.abs(r_arm_a[field] - r_simd_a[field])
+            ad = float(np.max(diff))
+            rd = float(np.max(diff / np.maximum(np.abs(r_arm_a[field]), 1e-12)))
+            assert rd < 1e-9, f"Fair-C array parity mismatch on {field}: max_rel={rd}"
+            fair_c_max_abs = max(fair_c_max_abs, ad)
+            if rd > fair_c_max_rel:
+                fair_c_max_rel = rd
+                fair_c_worst_field = field
 
         # ---- Suite B: High-Throughput MC Sweep (N=435, K=5, M_mc=200,000) ----
         in_b = pack_input(
@@ -173,9 +213,8 @@ def run_benchmarks() -> None:
         pin_b = td_p / "suite_b.in"
         pin_b.write_bytes(in_b)
         print(f"Running Suite B (MC throughput: N={n_ob}, K=5, M_mc=200,000 = {n_ob*200_000/1e6:.1f}M obligor-scenarios)...")
-        r_arm_b = run_native_median(BIN_ARM64, pin_b, td_p / "b_arm.out", n_runs=5)
-        r_simd_b = run_native_median(BIN_SIMD, pin_b, td_p / "b_simd.out", n_runs=5)
-        r_c_b = run_native_median(BIN_C, pin_b, td_p / "b_c.out", n_runs=5)
+        med_b = run_native_interleaved(native_exes, pin_b, td_p, "suite_b", n_runs=5)
+        r_arm_b, r_simd_b, r_c_b = med_b["arm64"], med_b["neon_c"], med_b["scalar_c"]
         r_py_b = run_python_median(in_b, n_runs=3)
 
         # ---- Suite C: Vasicek ASRF Asymptotic Convergence (1-factor homogeneous, N=50..5000, uniform 100k MC + 5-seed MC SE) ----
@@ -551,6 +590,8 @@ def run_benchmarks() -> None:
                     "mc": round(r_simd_a["ns_mc"] / 1e6, 3),
                     "is": round(r_simd_a["ns_is"] / 1e6, 3),
                     "total": round(r_simd_a["ns_total"] / 1e6, 3),
+                    "min_total": round(r_simd_a["min_ns_total"] / 1e6, 3),
+                    "max_total": round(r_simd_a["max_ns_total"] / 1e6, 3),
                 },
                 "creditloss_silicon": {
                     "vasicek": round(r_arm_a["ns_vasicek"] / 1e6, 3),
@@ -560,6 +601,11 @@ def run_benchmarks() -> None:
                     "min_total": round(r_arm_a["min_ns_total"] / 1e6, 3),
                     "max_total": round(r_arm_a["max_ns_total"] / 1e6, 3),
                 },
+            },
+            "fair_c_fp64_parity": {
+                "max_abs_diff": float(f"{fair_c_max_abs:.3e}"),
+                "max_rel_diff": float(f"{fair_c_max_rel:.3e}"),
+                "worst_field": fair_c_worst_field,
             },
             "speedup_creditloss_silicon_vs": {
                 "python_total": round(r_py_a["ns_total"] / r_arm_a["ns_total"], 2),

@@ -102,8 +102,27 @@ for name, rel in (
         raise SystemExit(f"FAIL: missing or invalid C binary {p}")
     actual = hashlib.sha256(p.read_bytes()).hexdigest()
     pinned = bj["binaries"][name]["sha256"]
+    flags = bj["binaries"][name]["flags"]
+    if "-ffast-math" in flags or "-Ofast" in flags:
+        raise SystemExit(f"FAIL: {name} uses non-IEEE flags: {flags}")
+    if name == "creditloss_c_simd" and "-mcpu=native" not in flags:
+        raise SystemExit(f"FAIL: {name} missing -mcpu=native: {flags}")
     match_note = "matches benchmark host" if actual == pinned else f"host Clang differs from benchmark host ({pinned[:12]}...)"
     print(f"PASS: {name:18s} sha256={actual[:16]}... ({p.stat().st_size:,} B, {match_note})")
+
+sa = bj["suite_a_full_3stage"]
+parity = sa["fair_c_fp64_parity"]
+max_abs = parity["max_abs_diff"]
+max_rel = parity["max_rel_diff"]
+if max_rel >= 1e-9:
+    raise SystemExit(f"FAIL: fair_c_fp64_parity max_rel_diff={max_rel} >= 1e-9")
+cpu = bj["hardware"]["cpu"]
+arm_ms = sa["median_ms"]["creditloss_silicon"]["total"]
+fc_ms = sa["median_ms"]["neon_c"]["total"]
+print(
+    f"PASS: Fair-C receipt ({cpu}): ARM64={arm_ms:.3f} ms, Fair-C={fc_ms:.3f} ms, "
+    f"ratio={fc_ms/arm_ms:.3f}x, parity max_abs={max_abs:.3e} max_rel={max_rel:.3e}"
+)
 
 for asset in (
     "docs/banner.jpg",
